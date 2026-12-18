@@ -26,10 +26,12 @@ ingadivra/log-output:1.1
 
 ## Kubernetes
 
-Create the deployment:
+Run these commands from the `log_output` directory.
+
+Deploy with the manifests:
 
 ```bash
-kubectl create deployment log-output --image=ingadivra/log-output:1.1
+kubectl apply -f manifests
 ```
 
 Check the pod:
