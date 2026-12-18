@@ -3,11 +3,10 @@ kind: Service
 metadata:
   name: the-project-svc
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app: the-project
   ports:
     - protocol: TCP
       port: 2345
       targetPort: 3000
-      nodePort: 30080
