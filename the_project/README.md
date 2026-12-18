@@ -26,10 +26,12 @@ ingadivra/the-project:1.2
 
 ## Kubernetes
 
-Create the deployment:
+Run these commands from the `the_project` directory.
+
+Deploy with the manifests:
 
 ```bash
-kubectl create deployment the-project --image=ingadivra/the-project:1.2
+kubectl apply -f manifests
 ```
 
 Check the pod:
