@@ -40,7 +40,15 @@ ingadivra/the-project:1.5
 
 Run these commands from the `the_project` directory.
 
-Deploy with the manifests:
+The `manifests` directory contains a Deployment and a NodePort Service (`the-project-svc`, node port `30080`).
+
+Create the k3d cluster with the node port mapped to the host:
+
+```bash
+k3d cluster create --port 8082:30080@agent:0 -p 8081:80@loadbalancer --agents 2
+```
+
+Deploy the Deployment and the Service:
 
 ```bash
 kubectl apply -f manifests
@@ -51,6 +59,14 @@ Check the pod:
 ```bash
 kubectl get pods
 ```
+
+Check the service:
+
+```bash
+kubectl get services
+```
+
+Open http://localhost:8082 in a browser.
 
 Check the application logs:
 
