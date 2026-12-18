@@ -12,9 +12,20 @@ spec:
       labels:
         app: log-output
     spec:
+      volumes:
+        - name: shared-log
+          emptyDir: {}
       containers:
-        - name: log-output
-          image: ingadivra/log-output:1.7
+        - name: log-output-writer
+          image: ingadivra/log-output-writer:1.10
+          volumeMounts:
+            - name: shared-log
+              mountPath: /usr/src/app/files
+        - name: log-output-reader
+          image: ingadivra/log-output-reader:1.10
           env:
             - name: PORT
               value: "3000"
+          volumeMounts:
+            - name: shared-log
+              mountPath: /usr/src/app/files
