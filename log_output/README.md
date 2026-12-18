@@ -48,6 +48,11 @@ Run these commands from the `log_output` directory.
 
 The `manifests` directory contains a Deployment, a ClusterIP Service (`log-output-svc`) and an Ingress (`log-output-ingress`).
 
+The Ingress is shared with the `ping_pong` application:
+
+- `/` → `log-output-svc` (Log output)
+- `/pingpong` → `ping-pong-svc` (Ping-pong, see `../ping_pong`)
+
 The k3d cluster must be created with the load balancer port mapping `-p 8081:80@loadbalancer`, for example:
 
 ```bash
