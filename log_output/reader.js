@@ -3,6 +3,17 @@ const http = require('http')
 
 const PORT = process.env.PORT || 3000
 const FILE_PATH = process.env.FILE_PATH || '/usr/src/app/files/output.txt'
+const PINGPONG_FILE_PATH =
+  process.env.PINGPONG_FILE_PATH || '/usr/src/app/files-persistent/pingpong.txt'
+
+const readPingPongs = () => {
+  try {
+    const value = parseInt(fs.readFileSync(PINGPONG_FILE_PATH, 'utf8'), 10)
+    return Number.isNaN(value) ? 0 : value
+  } catch (err) {
+    return 0
+  }
+}
 
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url === '/') {
@@ -16,7 +27,7 @@ const server = http.createServer((req, res) => {
       }
 
       res.statusCode = 200
-      res.end(content)
+      res.end(`${content.trim()}\nPing / Pongs: ${readPingPongs()}\n`)
     })
     return
   }

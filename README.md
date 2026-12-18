@@ -16,3 +16,4 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [1.8.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.8/the_project) — The project, step 5
 - [1.9.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.9) — More services
 - [1.10.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.10/log_output) — Even more services
+- [1.11.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.11) — Persisting data

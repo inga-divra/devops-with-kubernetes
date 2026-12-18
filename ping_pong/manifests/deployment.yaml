@@ -12,9 +12,18 @@ spec:
       labels:
         app: ping-pong
     spec:
+      volumes:
+        - name: shared-data
+          persistentVolumeClaim:
+            claimName: ping-pong-claim
       containers:
         - name: ping-pong
-          image: ingadivra/ping-pong:1.9
+          image: ingadivra/ping-pong:1.11
           env:
             - name: PORT
               value: "3000"
+            - name: FILE_PATH
+              value: /usr/src/app/files/pingpong.txt
+          volumeMounts:
+            - name: shared-data
+              mountPath: /usr/src/app/files
