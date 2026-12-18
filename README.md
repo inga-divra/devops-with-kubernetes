@@ -10,3 +10,4 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [1.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.2/the_project) — The project, step 1
 - [1.3.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.3/log_output) — Declarative approach
 - [1.4.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.4/the_project) — The project, step 2
+- [1.5.](https://github.com/inga-divra/devops-with-kubernetes/tree/1.5/the_project) — The project, step 3
