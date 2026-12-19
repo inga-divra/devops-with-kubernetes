@@ -12,9 +12,18 @@ spec:
       labels:
         app: the-project
     spec:
+      volumes:
+        - name: project-data
+          persistentVolumeClaim:
+            claimName: the-project-claim
       containers:
         - name: the-project
-          image: ingadivra/the-project:1.5
+          image: ingadivra/the-project:1.12
           env:
             - name: PORT
               value: "3000"
+            - name: IMAGE_PATH
+              value: /usr/src/app/files/image.jpg
+          volumeMounts:
+            - name: project-data
+              mountPath: /usr/src/app/files
