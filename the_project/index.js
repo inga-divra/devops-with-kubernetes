@@ -9,15 +9,108 @@ const CACHE_TIME_MS = 10 * 60 * 1000
 
 fs.mkdirSync(path.dirname(IMAGE_PATH), { recursive: true })
 
+// Hardcoded for now, saving todos comes in a later exercise.
+const todos = [
+  'Learn Kubernetes basics',
+  'Deploy application to cluster',
+  'Configure persistent volumes',
+]
+
 const html = `<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Todo App</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 32px 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        color: #222;
+        background: #fff;
+      }
+      main {
+        max-width: 680px;
+        margin: 0 auto;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 24px;
+        font-size: 2.2rem;
+      }
+      h2 {
+        margin: 32px 0 16px;
+        font-size: 1.6rem;
+      }
+      img {
+        display: block;
+        width: 300px;
+        max-width: 100%;
+        aspect-ratio: 1 / 1;
+        object-fit: cover;
+        margin: 0 auto 40px;
+        border-radius: 8px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+      }
+      form {
+        display: flex;
+        gap: 12px;
+        max-width: 440px;
+        margin: 0 auto;
+      }
+      input {
+        flex: 1;
+        min-width: 0;
+        padding: 10px 12px;
+        font-size: 1rem;
+        border: 2px solid #4caf50;
+        border-radius: 4px;
+      }
+      button {
+        padding: 10px 18px;
+        font-size: 1rem;
+        font-weight: 600;
+        color: #fff;
+        background: #4caf50;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #43a047;
+      }
+      ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        text-align: left;
+      }
+      li {
+        margin-bottom: 12px;
+        padding: 14px 18px;
+        background: #f8f8f8;
+        border-left: 4px solid #4caf50;
+        border-radius: 4px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      }
+    </style>
   </head>
   <body>
-    <h1>Todo App</h1>
-    <img src="/image" alt="Random image" width="600">
+    <main>
+      <h1>Todo App</h1>
+      <img src="/image" alt="Random image">
+
+      <form onsubmit="return false">
+        <input type="text" name="todo" maxlength="140" placeholder="Enter a new todo (max 140 characters)">
+        <button type="submit">Send</button>
+      </form>
+
+      <h2>Todos</h2>
+      <ul>
+${todos.map((todo) => `        <li>${todo}</li>`).join('\n')}
+      </ul>
+    </main>
   </body>
 </html>
 `

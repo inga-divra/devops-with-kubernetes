@@ -6,6 +6,17 @@ The server responds to `GET /` with a simple HTML page. The page shows a random 
 
 The server uses the `PORT` environment variable to choose the port. If `PORT` is not set, port `3000` is used.
 
+## Todos
+
+Below the image the page has:
+
+- an input field for a new todo. It accepts at most 140 characters (`maxlength="140"`).
+- a `Send` button. It does not save the todo yet.
+- a list of todos. The todos are hardcoded in `index.js`:
+  - Learn Kubernetes basics
+  - Deploy application to cluster
+  - Configure persistent volumes
+
 ## Image cache
 
 `GET /image` returns the saved image file. The image is downloaded from `https://picsum.photos/1200`.
@@ -26,13 +37,13 @@ Run these commands from the `the_project` directory.
 Build the image:
 
 ```bash
-docker build -t ingadivra/the-project:1.12 .
+docker build -t ingadivra/the-project:1.13 .
 ```
 
 Run locally:
 
 ```bash
-docker run -it --rm -e PORT=3000 -p 3000:3000 ingadivra/the-project:1.12
+docker run -it --rm -e PORT=3000 -p 3000:3000 ingadivra/the-project:1.13
 ```
 
 Then open http://localhost:3000 in a browser.
@@ -40,13 +51,13 @@ Then open http://localhost:3000 in a browser.
 Push the image to Docker Hub:
 
 ```bash
-docker push ingadivra/the-project:1.12
+docker push ingadivra/the-project:1.13
 ```
 
 The image used in Kubernetes is:
 
 ```text
-ingadivra/the-project:1.12
+ingadivra/the-project:1.13
 ```
 
 ## Kubernetes

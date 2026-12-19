@@ -18,7 +18,7 @@ spec:
             claimName: the-project-claim
       containers:
         - name: the-project
-          image: ingadivra/the-project:1.12
+          image: ingadivra/the-project:1.13
           env:
             - name: PORT
               value: "3000"
