@@ -30,9 +30,17 @@ docker push ingadivra/ping-pong:2.1
 
 Run these commands from the `ping_pong` directory.
 
+All resources of the application are in the `exercises` namespace (`namespace: exercises` in every manifest), together with the Log output application.
+
+Create the namespace first (from the repository root):
+
+```bash
+kubectl apply -f namespaces/exercises.yaml
+```
+
 The `manifests` directory contains a Deployment and a ClusterIP Service (`ping-pong-svc`, port `2346` → container port `3000`).
 
-Inside the cluster other pods reach the application through the Service DNS name, for example `http://ping-pong-svc:2346/pings`.
+Inside the cluster, pods in the `exercises` namespace reach the application through the Service DNS name, for example `http://ping-pong-svc:2346/pings`. From another namespace the full name is needed: `http://ping-pong-svc.exercises:2346/pings`.
 
 The application has no Ingress of its own: the Ingress of the `log_output` application routes `/pingpong` to `ping-pong-svc`, so apply the `log_output` manifests too. `/pings` is not routed by the Ingress, it is used only inside the cluster.
 
@@ -45,7 +53,7 @@ kubectl apply -f manifests
 Check the pod and the service:
 
 ```bash
-kubectl get pods,svc,ing
+kubectl get pods,svc,ing -n exercises
 ```
 
 Send requests through the shared Ingress:
@@ -57,5 +65,5 @@ curl http://localhost:8081/pingpong
 Check `/pings` from inside the cluster with a temporary BusyBox pod:
 
 ```bash
-kubectl run -it --rm debug --image=busybox --restart=Never -- wget -qO- http://ping-pong-svc:2346/pings
+kubectl run -it --rm debug -n exercises --image=busybox --restart=Never -- wget -qO- http://ping-pong-svc:2346/pings
 ```

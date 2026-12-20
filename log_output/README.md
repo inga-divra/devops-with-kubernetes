@@ -42,6 +42,14 @@ docker push ingadivra/log-output-reader:2.1
 
 Run these commands from the `log_output` directory.
 
+All resources of the application are in the `exercises` namespace (`namespace: exercises` in every manifest). The Ping-pong application is in the same namespace, so the reader reaches it with the short Service name `ping-pong-svc`.
+
+Create the namespace first (from the repository root):
+
+```bash
+kubectl apply -f namespaces/exercises.yaml
+```
+
 The `manifests` directory contains a Deployment (one Pod with the writer and reader containers), a ClusterIP Service (`log-output-svc`) and an Ingress (`log-output-ingress`).
 
 The Ingress is shared with the `ping_pong` application:
@@ -64,7 +72,7 @@ kubectl apply -f manifests
 Check the pod, the service and the ingress. The pod should show `2/2` ready containers:
 
 ```bash
-kubectl get pods,svc,ing
+kubectl get pods,svc,ing -n exercises
 ```
 
 Send a few requests to Ping-pong, then open Log output:
@@ -81,12 +89,12 @@ The last response ends with `Ping / Pongs: 3`.
 Check the connection between the pods with a temporary BusyBox pod:
 
 ```bash
-kubectl run -it --rm debug --image=busybox --restart=Never -- wget -qO- http://ping-pong-svc:2346/pings
+kubectl run -it --rm debug -n exercises --image=busybox --restart=Never -- wget -qO- http://ping-pong-svc:2346/pings
 ```
 
 Check the logs of each container:
 
 ```bash
-kubectl logs <pod-name> -c log-output-writer
-kubectl logs <pod-name> -c log-output-reader
+kubectl logs -n exercises deployment/log-output -c log-output-writer
+kubectl logs -n exercises deployment/log-output -c log-output-reader
 ```
