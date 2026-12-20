@@ -15,9 +15,6 @@ spec:
       volumes:
         - name: shared-log
           emptyDir: {}
-        - name: shared-data
-          persistentVolumeClaim:
-            claimName: ping-pong-claim
       containers:
         - name: log-output-writer
           image: ingadivra/log-output-writer:1.10
@@ -25,12 +22,12 @@ spec:
             - name: shared-log
               mountPath: /usr/src/app/files
         - name: log-output-reader
-          image: ingadivra/log-output-reader:1.11
+          image: ingadivra/log-output-reader:2.1
           env:
             - name: PORT
               value: "3000"
+            - name: PINGPONG_URL
+              value: http://ping-pong-svc:2346/pings
           volumeMounts:
             - name: shared-log
               mountPath: /usr/src/app/files
-            - name: shared-data
-              mountPath: /usr/src/app/files-persistent
