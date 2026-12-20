@@ -6,17 +6,32 @@ const PORT = process.env.PORT || 3000
 const IMAGE_PATH = process.env.IMAGE_PATH || '/usr/src/app/files/image.jpg'
 const IMAGE_URL = 'https://picsum.photos/1200'
 const CACHE_TIME_MS = 10 * 60 * 1000
+const TODO_BACKEND_URL = process.env.TODO_BACKEND_URL || 'http://todo-backend-svc:2347/todos'
+const MAX_BODY_BYTES = 10 * 1024
 
 fs.mkdirSync(path.dirname(IMAGE_PATH), { recursive: true })
 
-// Hardcoded for now, saving todos comes in a later exercise.
-const todos = [
-  'Learn Kubernetes basics',
-  'Deploy application to cluster',
-  'Configure persistent volumes',
-]
+// Todo text comes from users, so it is escaped before it is put into the HTML.
+const escapeHtml = (text) =>
+  String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 
-const html = `<!DOCTYPE html>
+const renderTodos = (todos) => {
+  if (todos === null) {
+    return '      <p>Could not load todos, try again later.</p>'
+  }
+  if (todos.length === 0) {
+    return '      <p>No todos yet.</p>'
+  }
+  const items = todos.map((todo) => `        <li>${escapeHtml(todo.text)}</li>`).join('\n')
+  return `      <ul>\n${items}\n      </ul>`
+}
+
+const renderPage = (todos) => `<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -101,19 +116,76 @@ const html = `<!DOCTYPE html>
       <h1>Todo App</h1>
       <img src="/image" alt="Random image">
 
-      <form onsubmit="return false">
-        <input type="text" name="todo" maxlength="140" placeholder="Enter a new todo (max 140 characters)">
+      <form method="POST" action="/todos">
+        <input type="text" name="todo" maxlength="140" required placeholder="Enter a new todo (max 140 characters)">
         <button type="submit">Send</button>
       </form>
 
       <h2>Todos</h2>
-      <ul>
-${todos.map((todo) => `        <li>${todo}</li>`).join('\n')}
-      </ul>
+${renderTodos(todos)}
     </main>
   </body>
 </html>
 `
+
+// Returns the todo list from todo-backend, or null if the backend does not answer.
+const fetchTodos = async () => {
+  try {
+    const response = await fetch(TODO_BACKEND_URL, { signal: AbortSignal.timeout(3000) })
+    if (!response.ok) {
+      throw new Error(`status ${response.status}`)
+    }
+    return await response.json()
+  } catch (error) {
+    console.error(`Could not get todos from ${TODO_BACKEND_URL}: ${error.message}`)
+    return null
+  }
+}
+
+const readBody = (req) =>
+  new Promise((resolve, reject) => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk) => {
+      body += chunk
+      if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
+        reject(new Error('Request body is too large'))
+        req.destroy()
+      }
+    })
+    req.on('end', () => resolve(body))
+    req.on('error', reject)
+  })
+
+const servePage = async (res) => {
+  const todos = await fetchTodos()
+  res.statusCode = 200
+  res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  res.end(renderPage(todos))
+}
+
+// The browser sends the form here. The todo is forwarded to todo-backend as JSON,
+// then the browser is redirected back to the main page.
+const createTodo = async (req, res) => {
+  try {
+    const form = new URLSearchParams(await readBody(req))
+    const response = await fetch(TODO_BACKEND_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: form.get('todo') || '' }),
+      signal: AbortSignal.timeout(3000),
+    })
+    if (!response.ok) {
+      console.error(`todo-backend did not create the todo: ${response.status} ${await response.text()}`)
+    }
+  } catch (error) {
+    console.error(`Could not send the todo to ${TODO_BACKEND_URL}: ${error.message}`)
+  }
+
+  res.statusCode = 302
+  res.setHeader('Location', '/')
+  res.end()
+}
 
 // The file modification time tells when the image was downloaded.
 const imageAgeMs = () => {
@@ -174,9 +246,12 @@ const serveImage = async (res) => {
 
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url === '/') {
-    res.statusCode = 200
-    res.setHeader('Content-Type', 'text/html; charset=utf-8')
-    res.end(html)
+    servePage(res)
+    return
+  }
+
+  if (req.method === 'POST' && req.url === '/todos') {
+    createTodo(req, res)
     return
   }
 
@@ -190,5 +265,5 @@ const server = http.createServer((req, res) => {
 })
 
 server.listen(PORT, () => {
-  console.log(`Server started in port ${PORT}, image file ${IMAGE_PATH}`)
+  console.log(`Server started in port ${PORT}, image file ${IMAGE_PATH}, todos from ${TODO_BACKEND_URL}`)
 })

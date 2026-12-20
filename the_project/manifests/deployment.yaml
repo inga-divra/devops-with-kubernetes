@@ -18,12 +18,14 @@ spec:
             claimName: the-project-claim
       containers:
         - name: the-project
-          image: ingadivra/the-project:1.13
+          image: ingadivra/the-project:2.2
           env:
             - name: PORT
               value: "3000"
             - name: IMAGE_PATH
               value: /usr/src/app/files/image.jpg
+            - name: TODO_BACKEND_URL
+              value: http://todo-backend-svc:2347/todos
           volumeMounts:
             - name: project-data
               mountPath: /usr/src/app/files

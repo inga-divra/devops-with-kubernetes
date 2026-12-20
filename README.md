@@ -23,3 +23,4 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 ### Chapter 3
 
 - [2.1.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.1) — Connecting pods
+- [2.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.2) — The project, step 8

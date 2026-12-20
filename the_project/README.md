@@ -8,14 +8,22 @@ The server uses the `PORT` environment variable to choose the port. If `PORT` is
 
 ## Todos
 
+The todos are stored in the separate [todo-backend](../todo_backend) application. This application does not store todos itself.
+
 Below the image the page has:
 
-- an input field for a new todo. It accepts at most 140 characters (`maxlength="140"`).
-- a `Send` button. It does not save the todo yet.
-- a list of todos. The todos are hardcoded in `index.js`:
-  - Learn Kubernetes basics
-  - Deploy application to cluster
-  - Configure persistent volumes
+- a form with an input field for a new todo and a `Send` button. The input accepts at most 140 characters (`maxlength="140"`) and must not be empty (`required`).
+- the list of todos from todo-backend.
+
+How the parts work together:
+
+1. On `GET /` the server gets the list from todo-backend with `GET http://todo-backend-svc:2347/todos` and renders it into the HTML page. Todo text is HTML-escaped.
+2. The form sends `POST /todos` to this server. The server forwards the todo to todo-backend as JSON (`POST http://todo-backend-svc:2347/todos` with `{"text": "..."}`) and redirects the browser back to `/`.
+3. The browser loads `/` again and shows the new list.
+
+`todo-backend-svc` is the Kubernetes Service of todo-backend. The cluster DNS resolves this name, so the browser never talks to todo-backend directly. The address can be changed with the `TODO_BACKEND_URL` environment variable.
+
+If todo-backend does not answer, the page still opens and shows `Could not load todos, try again later.`
 
 ## Image cache
 
@@ -37,27 +45,19 @@ Run these commands from the `the_project` directory.
 Build the image:
 
 ```bash
-docker build -t ingadivra/the-project:1.13 .
+docker build -t ingadivra/the-project:2.2 .
 ```
-
-Run locally:
-
-```bash
-docker run -it --rm -e PORT=3000 -p 3000:3000 ingadivra/the-project:1.13
-```
-
-Then open http://localhost:3000 in a browser.
 
 Push the image to Docker Hub:
 
 ```bash
-docker push ingadivra/the-project:1.13
+docker push ingadivra/the-project:2.2
 ```
 
 The image used in Kubernetes is:
 
 ```text
-ingadivra/the-project:1.13
+ingadivra/the-project:2.2
 ```
 
 ## Kubernetes
@@ -89,6 +89,12 @@ kubectl apply -f persistent_volume/the_project_persistentvolumeclaim.yaml
 kubectl get pv,pvc
 ```
 
+Deploy todo-backend first (from the repository root), see [todo_backend/README.md](../todo_backend/README.md):
+
+```bash
+kubectl apply -f todo_backend/manifests
+```
+
 Deploy the Deployment, the Service and the Ingress (from the `the_project` directory):
 
 ```bash
@@ -107,7 +113,7 @@ The Ingress uses the path `/`. If another Ingress also uses `/` (for example `lo
 kubectl delete ingress log-output-ingress
 ```
 
-Open http://localhost:8081/ in a browser. The page shows the image.
+Open http://localhost:8081/ in a browser. The page shows the image and the todo list. Write a todo and press `Send`: the page reloads and the new todo is in the list.
 
 Check the application logs:
 
