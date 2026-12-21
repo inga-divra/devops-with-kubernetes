@@ -4,6 +4,20 @@ const http = require('http')
 const PORT = process.env.PORT || 3000
 const FILE_PATH = process.env.FILE_PATH || '/usr/src/app/files/output.txt'
 const PINGPONG_URL = process.env.PINGPONG_URL || 'http://ping-pong-svc:2346/pings'
+// information.txt comes from the ConfigMap, mounted as a volume.
+const INFO_FILE_PATH = process.env.INFO_FILE_PATH || '/usr/src/app/config/information.txt'
+// MESSAGE comes from the ConfigMap as an environment variable.
+const MESSAGE = process.env.MESSAGE || ''
+
+// The file is read on every request, so a changed ConfigMap is shown without a restart.
+const readInformation = () => {
+  try {
+    return fs.readFileSync(INFO_FILE_PATH, 'utf8').trim()
+  } catch (err) {
+    console.error(`Could not read ${INFO_FILE_PATH}: ${err.message}`)
+    return 'unavailable'
+  }
+}
 
 // Asks the Ping-pong application for the number of pongs over HTTP.
 const fetchPingPongs = async () => {
@@ -32,7 +46,12 @@ const server = http.createServer((req, res) => {
 
       const pingPongs = await fetchPingPongs()
       res.statusCode = 200
-      res.end(`${content.trim()}\nPing / Pongs: ${pingPongs}\n`)
+      res.end(
+        `file content: ${readInformation()}\n` +
+          `env variable: MESSAGE=${MESSAGE}\n` +
+          `${content.trim()}\n` +
+          `Ping / Pongs: ${pingPongs}\n`
+      )
     })
     return
   }

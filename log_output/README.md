@@ -5,16 +5,26 @@ Log output application for the University of Helsinki DevOps with Kubernetes cou
 The application runs as one Pod with two containers:
 
 - **writer** (`writer.js`, image `ingadivra/log-output-writer:1.10`) generates a random UUID on startup. Every 5 seconds it writes the current timestamp together with the same UUID to `/usr/src/app/files/output.txt`.
-- **reader** (`reader.js`, image `ingadivra/log-output-reader:2.1`) is an HTTP server. `GET /` reads `output.txt`, asks the Ping-pong application for the number of pongs over HTTP, and returns both as plain text, for example:
+- **reader** (`reader.js`, image `ingadivra/log-output-reader:2.5`) is an HTTP server. `GET /` returns plain text: the content of `information.txt` and the `MESSAGE` environment variable from a ConfigMap, the line from `output.txt` and the number of pongs from the Ping-pong application, for example:
 
 ```text
+file content: this text is from file
+env variable: MESSAGE=hello world
 2026-12-18T10:10:14.298Z: 89e22a5c-c930-4154-87ac-9ad7d4f3b439
 Ping / Pongs: 3
 ```
 
 The reader gets the number of pongs from `http://ping-pong-svc:2346/pings`. `ping-pong-svc` is the Kubernetes Service of the Ping-pong application, and the cluster DNS resolves this name to the Service. The address can be changed with the `PINGPONG_URL` environment variable. If Ping-pong does not answer, the reader shows `Ping / Pongs: unavailable` and keeps running.
 
-The Pod uses one volume, `shared-log`: an `emptyDir` mounted at `/usr/src/app/files` in both containers. The writer writes `output.txt` there and the reader reads it.
+The ConfigMap `log-output-config` (`manifests/configmap.yaml`) contains:
+
+- `information.txt` with the text `this text is from file`. It is mounted as a file at `/usr/src/app/config/information.txt` in the reader (path can be changed with `INFO_FILE_PATH`). The reader reads the file on every request.
+- `MESSAGE` with the value `hello world`. It is set as the `MESSAGE` environment variable in the reader.
+
+The Pod uses two volumes:
+
+- `shared-log`: an `emptyDir` mounted at `/usr/src/app/files` in both containers. The writer writes `output.txt` there and the reader reads it.
+- `config`: the ConfigMap `log-output-config`, mounted read-only at `/usr/src/app/config` in the reader.
 
 Log output and Ping-pong no longer share a persistent volume. The files in `../persistent_volume` for `ping-pong-pv` and `ping-pong-claim` are not used by these applications any more.
 
@@ -28,14 +38,14 @@ Build the images:
 
 ```bash
 docker build -f Dockerfile.writer -t ingadivra/log-output-writer:1.10 .
-docker build -f Dockerfile.reader -t ingadivra/log-output-reader:2.1 .
+docker build -f Dockerfile.reader -t ingadivra/log-output-reader:2.5 .
 ```
 
 Push the images to Docker Hub:
 
 ```bash
 docker push ingadivra/log-output-writer:1.10
-docker push ingadivra/log-output-reader:2.1
+docker push ingadivra/log-output-reader:2.5
 ```
 
 ## Kubernetes
@@ -50,7 +60,7 @@ Create the namespace first (from the repository root):
 kubectl apply -f namespaces/exercises.yaml
 ```
 
-The `manifests` directory contains a Deployment (one Pod with the writer and reader containers), a ClusterIP Service (`log-output-svc`) and an Ingress (`log-output-ingress`).
+The `manifests` directory contains a ConfigMap (`log-output-config`), a Deployment (one Pod with the writer and reader containers), a ClusterIP Service (`log-output-svc`) and an Ingress (`log-output-ingress`).
 
 The Ingress is shared with the `ping_pong` application:
 
@@ -63,7 +73,7 @@ The k3d cluster must be created with the load balancer port mapping `-p 8081:80@
 k3d cluster create -p 8081:80@loadbalancer --agents 2
 ```
 
-Deploy the Deployment, the Service and the Ingress:
+Deploy the ConfigMap, the Deployment, the Service and the Ingress. `kubectl apply -f manifests` applies the files in alphabetical order, so `configmap.yaml` is created before the Deployment that uses it:
 
 ```bash
 kubectl apply -f manifests

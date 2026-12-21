@@ -16,6 +16,12 @@ spec:
       volumes:
         - name: shared-log
           emptyDir: {}
+        - name: config
+          configMap:
+            name: log-output-config
+            items:
+              - key: information.txt
+                path: information.txt
       containers:
         - name: log-output-writer
           image: ingadivra/log-output-writer:1.10
@@ -23,12 +29,20 @@ spec:
             - name: shared-log
               mountPath: /usr/src/app/files
         - name: log-output-reader
-          image: ingadivra/log-output-reader:2.1
+          image: ingadivra/log-output-reader:2.5
           env:
             - name: PORT
               value: "3000"
             - name: PINGPONG_URL
               value: http://ping-pong-svc:2346/pings
+            - name: MESSAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: log-output-config
+                  key: MESSAGE
           volumeMounts:
             - name: shared-log
               mountPath: /usr/src/app/files
+            - name: config
+              mountPath: /usr/src/app/config
+              readOnly: true
