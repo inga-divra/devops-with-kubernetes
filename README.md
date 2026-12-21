@@ -29,13 +29,14 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [2.5.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.5/log_output) — Documentation and ConfigMaps
 - [2.6.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.6) — The project, step 10
 - [2.7.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.7/ping_pong) — Stateful applications
+- [2.8.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.8/todo_backend) — The project, step 11
 
 ## Namespaces
 
 | Namespace | Applications |
 | --- | --- |
 | `exercises` | Log output (`log_output`), Ping-pong (`ping_pong`) and its PostgreSQL StatefulSet `postgres` (Secret `postgres-secret` is created by hand) |
-| `project` | The project (`the_project`, `todo_backend`) and its PersistentVolumeClaim `the-project-claim` |
+| `project` | The project (`the_project`, `todo_backend`), its PersistentVolumeClaim `the-project-claim` and the todo PostgreSQL StatefulSet `todo-postgres` (Secret `todo-postgres-secret` is created by hand) |
 
 The namespace manifests are in [namespaces](namespaces). Create a namespace before applying the manifests of its applications:
 
