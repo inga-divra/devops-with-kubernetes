@@ -2,12 +2,30 @@ const http = require('http')
 const fs = require('fs')
 const path = require('path')
 
-const PORT = process.env.PORT || 3000
-const IMAGE_PATH = process.env.IMAGE_PATH || '/usr/src/app/files/image.jpg'
-const IMAGE_URL = 'https://picsum.photos/1200'
-const CACHE_TIME_MS = 10 * 60 * 1000
-const TODO_BACKEND_URL = process.env.TODO_BACKEND_URL || 'http://todo-backend-svc:2347/todos'
+// All deployment settings come from environment variables (set in the Kubernetes
+// Deployment and ConfigMap). There are no defaults: the app stops if one is missing.
+const requireEnv = (name) => {
+  const value = process.env[name]
+  if (!value) {
+    console.error(`Environment variable ${name} is not set`)
+    process.exit(1)
+  }
+  return value
+}
+
+const PORT = requireEnv('PORT')
+const IMAGE_PATH = requireEnv('IMAGE_PATH')
+const IMAGE_URL = requireEnv('IMAGE_URL')
+const TODO_BACKEND_URL = requireEnv('TODO_BACKEND_URL')
+const IMAGE_CACHE_MINUTES = Number(requireEnv('IMAGE_CACHE_MINUTES'))
+if (!(IMAGE_CACHE_MINUTES > 0)) {
+  console.error('IMAGE_CACHE_MINUTES must be a positive number')
+  process.exit(1)
+}
+const CACHE_TIME_MS = IMAGE_CACHE_MINUTES * 60 * 1000
 const MAX_BODY_BYTES = 10 * 1024
+// How long to wait for todo-backend before giving up
+const REQUEST_TIMEOUT_MS = 3000
 
 fs.mkdirSync(path.dirname(IMAGE_PATH), { recursive: true })
 
@@ -131,7 +149,7 @@ ${renderTodos(todos)}
 // Returns the todo list from todo-backend, or null if the backend does not answer.
 const fetchTodos = async () => {
   try {
-    const response = await fetch(TODO_BACKEND_URL, { signal: AbortSignal.timeout(3000) })
+    const response = await fetch(TODO_BACKEND_URL, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     if (!response.ok) {
       throw new Error(`status ${response.status}`)
     }
@@ -173,7 +191,7 @@ const createTodo = async (req, res) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: form.get('todo') || '' }),
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) {
       console.error(`todo-backend did not create the todo: ${response.status} ${await response.text()}`)
@@ -265,5 +283,7 @@ const server = http.createServer((req, res) => {
 })
 
 server.listen(PORT, () => {
-  console.log(`Server started in port ${PORT}, image file ${IMAGE_PATH}, todos from ${TODO_BACKEND_URL}`)
+  console.log(
+    `Server started in port ${PORT}, image ${IMAGE_URL} cached ${IMAGE_CACHE_MINUTES} min in ${IMAGE_PATH}, todos from ${TODO_BACKEND_URL}`
+  )
 })

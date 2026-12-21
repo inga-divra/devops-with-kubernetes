@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: the-project-config
+  namespace: project
+data:
+  # Address of todo-backend, through its Service DNS name
+  TODO_BACKEND_URL: http://todo-backend-svc:2347/todos
+  # Where the random image is downloaded from
+  IMAGE_URL: https://picsum.photos/1200
+  # How long the same image is shown before a new one is downloaded
+  IMAGE_CACHE_MINUTES: "10"

@@ -4,7 +4,31 @@ Course project application for the University of Helsinki DevOps with Kubernetes
 
 The server responds to `GET /` with a simple HTML page. The page shows a random image from [Lorem Picsum](https://picsum.photos/) with `<img src="/image">`.
 
-The server uses the `PORT` environment variable to choose the port. If `PORT` is not set, port `3000` is used.
+## Configuration
+
+The source code has no hard-coded ports, URLs or file paths. All settings are environment variables, and they have no default values in the code. If one of them is missing, the application prints `Environment variable ... is not set` and stops.
+
+| Variable | Value in Kubernetes | Where it is set |
+| --- | --- | --- |
+| `PORT` | `3000` | `manifests/deployment.yaml` (must match `targetPort` of `the-project-svc`) |
+| `IMAGE_PATH` | `/usr/src/app/files/image.jpg` | `manifests/deployment.yaml` (must be inside the volume mount) |
+| `TODO_BACKEND_URL` | `http://todo-backend-svc:2347/todos` | ConfigMap `the-project-config` (`manifests/configmap.yaml`) |
+| `IMAGE_URL` | `https://picsum.photos/1200` | ConfigMap `the-project-config` |
+| `IMAGE_CACHE_MINUTES` | `10` | ConfigMap `the-project-config` |
+
+The Deployment loads all keys of the ConfigMap as environment variables with `envFrom`.
+
+Pods read environment variables only when they start. After the ConfigMap is changed, restart the pod:
+
+```bash
+kubectl rollout restart deployment/the-project -n project
+```
+
+Run the application locally (from the `the_project` directory), with todo-backend running on port 3002:
+
+```bash
+PORT=3001 IMAGE_PATH=./files/image.jpg IMAGE_URL=https://picsum.photos/1200 IMAGE_CACHE_MINUTES=10 TODO_BACKEND_URL=http://localhost:3002/todos node index.js
+```
 
 ## Todos
 
@@ -21,20 +45,20 @@ How the parts work together:
 2. The form sends `POST /todos` to this server. The server forwards the todo to todo-backend as JSON (`POST http://todo-backend-svc:2347/todos` with `{"text": "..."}`) and redirects the browser back to `/`.
 3. The browser loads `/` again and shows the new list.
 
-`todo-backend-svc` is the Kubernetes Service of todo-backend. The cluster DNS resolves this name, so the browser never talks to todo-backend directly. The address can be changed with the `TODO_BACKEND_URL` environment variable.
+`todo-backend-svc` is the Kubernetes Service of todo-backend. The cluster DNS resolves this name, so the browser never talks to todo-backend directly. The address comes from the `TODO_BACKEND_URL` environment variable (ConfigMap `the-project-config`).
 
 If todo-backend does not answer, the page still opens and shows `Could not load todos, try again later.`
 
 ## Image cache
 
-`GET /image` returns the saved image file. The image is downloaded from `https://picsum.photos/1200`.
+`GET /image` returns the saved image file. The image is downloaded from `IMAGE_URL` (`https://picsum.photos/1200`). The cache time is `IMAGE_CACHE_MINUTES` (`10`).
 
 - If there is no image yet, or the image is older than 10 minutes, a new image is downloaded and saved, and then returned.
 - During those 10 minutes the same image is returned and nothing is downloaded.
 - The age of the image is the modification time of the file, so no separate timestamp file is needed.
 - If a download fails, the old image is returned.
 
-The image is saved to the path in the `IMAGE_PATH` environment variable. The default is `/usr/src/app/files/image.jpg`.
+The image is saved to the path in the `IMAGE_PATH` environment variable (`/usr/src/app/files/image.jpg` in Kubernetes).
 
 In Kubernetes, `/usr/src/app/files` is a PersistentVolume (`the-project-pv`, claim `the-project-claim`). The image stays the same after the container or the pod restarts, so it is not downloaded again.
 
@@ -45,19 +69,19 @@ Run these commands from the `the_project` directory.
 Build the image:
 
 ```bash
-docker build -t ingadivra/the-project:2.2 .
+docker build -t ingadivra/the-project:2.6 .
 ```
 
 Push the image to Docker Hub:
 
 ```bash
-docker push ingadivra/the-project:2.2
+docker push ingadivra/the-project:2.6
 ```
 
 The image used in Kubernetes is:
 
 ```text
-ingadivra/the-project:2.2
+ingadivra/the-project:2.6
 ```
 
 ## Kubernetes
@@ -70,7 +94,7 @@ Create the namespace first (from the repository root):
 kubectl apply -f namespaces/project.yaml
 ```
 
-The `manifests` directory contains a Deployment, a ClusterIP Service (`the-project-svc`) and an Ingress (`the-project-ingress`).
+The `manifests` directory contains a ConfigMap (`the-project-config`), a Deployment, a ClusterIP Service (`the-project-svc`) and an Ingress (`the-project-ingress`). `kubectl apply -f manifests` applies the files in alphabetical order, so `configmap.yaml` is created before the Deployment that uses it.
 
 The PersistentVolume and the PersistentVolumeClaim are in the `persistent_volume` directory at the repository root:
 
@@ -104,16 +128,22 @@ Deploy todo-backend first (from the repository root), see [todo_backend/README.m
 kubectl apply -f todo_backend/manifests
 ```
 
-Deploy the Deployment, the Service and the Ingress (from the `the_project` directory):
+Deploy the ConfigMap, the Deployment, the Service and the Ingress (from the `the_project` directory):
 
 ```bash
 kubectl apply -f manifests
 ```
 
-Check the pod, the service and the ingress:
+Check the resources:
 
 ```bash
-kubectl get pods,svc,ing -n project
+kubectl get configmap,pods,svc,ing -n project
+```
+
+Check the environment variables inside the container:
+
+```bash
+kubectl exec -n project deploy/the-project -- printenv PORT IMAGE_PATH TODO_BACKEND_URL IMAGE_URL IMAGE_CACHE_MINUTES
 ```
 
 The Ingress uses the path `/`. The Ingress of Log output (`log-output-ingress` in the `exercises` namespace) also uses `/`, so only one of them should exist at a time. Delete the other one first:

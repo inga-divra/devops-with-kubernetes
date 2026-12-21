@@ -19,14 +19,18 @@ spec:
             claimName: the-project-claim
       containers:
         - name: the-project
-          image: ingadivra/the-project:2.2
+          image: ingadivra/the-project:2.6
+          # TODO_BACKEND_URL, IMAGE_URL and IMAGE_CACHE_MINUTES
+          envFrom:
+            - configMapRef:
+                name: the-project-config
+          # These two belong to this Deployment: PORT must match targetPort of
+          # the-project-svc, IMAGE_PATH must be inside the volume mount below.
           env:
             - name: PORT
               value: "3000"
             - name: IMAGE_PATH
               value: /usr/src/app/files/image.jpg
-            - name: TODO_BACKEND_URL
-              value: http://todo-backend-svc:2347/todos
           volumeMounts:
             - name: project-data
               mountPath: /usr/src/app/files

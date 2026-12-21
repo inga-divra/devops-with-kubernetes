@@ -1,6 +1,11 @@
 const http = require('http')
 
-const PORT = process.env.PORT || 3000
+// The port comes from the Kubernetes Deployment. There is no default in the code.
+const PORT = process.env.PORT
+if (!PORT) {
+  console.error('Environment variable PORT is not set')
+  process.exit(1)
+}
 const MAX_LENGTH = 140
 const MAX_BODY_BYTES = 10 * 1024
 

@@ -9,7 +9,13 @@ Backend for the course project ([the_project](../the_project)) of the University
 
 The todos are kept in memory, so the list is empty when the pod starts. No database or volume is used yet.
 
-The server uses the `PORT` environment variable to choose the port. If `PORT` is not set, port `3000` is used.
+The server uses the `PORT` environment variable to choose the port. It has no default value in the code: if `PORT` is not set, the server prints `Environment variable PORT is not set` and stops. In Kubernetes, `PORT` is `3000` and it is set in `manifests/deployment.yaml`. It must match `targetPort` of `todo-backend-svc`.
+
+Run it locally (from the `todo_backend` directory):
+
+```bash
+PORT=3002 node index.js
+```
 
 ## Docker
 
@@ -18,13 +24,13 @@ Run these commands from the `todo_backend` directory.
 Build the image:
 
 ```bash
-docker build -t ingadivra/todo-backend:2.2 .
+docker build -t ingadivra/todo-backend:2.6 .
 ```
 
 Push the image to Docker Hub:
 
 ```bash
-docker push ingadivra/todo-backend:2.2
+docker push ingadivra/todo-backend:2.6
 ```
 
 ## Kubernetes
