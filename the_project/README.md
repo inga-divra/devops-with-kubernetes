@@ -62,12 +62,20 @@ ingadivra/the-project:2.2
 
 ## Kubernetes
 
+All resources of the project are in the `project` namespace: the Deployment, the Service and the Ingress of this application, the PersistentVolumeClaim `the-project-claim` and todo-backend. The PersistentVolume `the-project-pv` is cluster-scoped, so it has no namespace. todo-backend is in the same namespace, so the short Service name `todo-backend-svc` works.
+
+Create the namespace first (from the repository root):
+
+```bash
+kubectl apply -f namespaces/project.yaml
+```
+
 The `manifests` directory contains a Deployment, a ClusterIP Service (`the-project-svc`) and an Ingress (`the-project-ingress`).
 
 The PersistentVolume and the PersistentVolumeClaim are in the `persistent_volume` directory at the repository root:
 
 - `the_project_persistentvolume.yaml`: local PersistentVolume `the-project-pv`, path `/tmp/kube-project` on node `k3d-k3s-default-agent-0`
-- `the_project_persistentvolumeclaim.yaml`: PersistentVolumeClaim `the-project-claim`
+- `the_project_persistentvolumeclaim.yaml`: PersistentVolumeClaim `the-project-claim` in the `project` namespace
 
 The k3d cluster must be created with the load balancer port mapping `-p 8081:80@loadbalancer` and two agents, for example:
 
@@ -86,7 +94,8 @@ Create the PersistentVolume and the PersistentVolumeClaim (from the repository r
 ```bash
 kubectl apply -f persistent_volume/the_project_persistentvolume.yaml
 kubectl apply -f persistent_volume/the_project_persistentvolumeclaim.yaml
-kubectl get pv,pvc
+kubectl get pv
+kubectl get pvc -n project
 ```
 
 Deploy todo-backend first (from the repository root), see [todo_backend/README.md](../todo_backend/README.md):
@@ -104,21 +113,23 @@ kubectl apply -f manifests
 Check the pod, the service and the ingress:
 
 ```bash
-kubectl get pods,svc,ing
+kubectl get pods,svc,ing -n project
 ```
 
-The Ingress uses the path `/`. If another Ingress also uses `/` (for example `log-output-ingress`), delete it first:
+The Ingress uses the path `/`. The Ingress of Log output (`log-output-ingress` in the `exercises` namespace) also uses `/`, so only one of them should exist at a time. Delete the other one first:
 
 ```bash
-kubectl delete ingress log-output-ingress
+kubectl delete ingress log-output-ingress -n exercises
 ```
+
+It can be created again later with `kubectl apply -f log_output/manifests/ingress.yaml` (from the repository root).
 
 Open http://localhost:8081/ in a browser. The page shows the image and the todo list. Write a todo and press `Send`: the page reloads and the new todo is in the list.
 
 Check the application logs:
 
 ```bash
-kubectl logs -f deployment/the-project
+kubectl logs -f -n project deployment/the-project
 ```
 
 ## Check that the image survives a restart
@@ -128,8 +139,8 @@ Reload http://localhost:8081/ a few times. The image stays the same for 10 minut
 Delete the pod. The Deployment creates a new pod:
 
 ```bash
-kubectl delete pod -l app=the-project
-kubectl get pods -w
+kubectl delete pod -n project -l app=the-project
+kubectl get pods -n project -w
 ```
 
 Open http://localhost:8081/ again. The image is the same as before, because it is read from the PersistentVolume.

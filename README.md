@@ -25,16 +25,18 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [2.1.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.1) — Connecting pods
 - [2.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.2) — The project, step 8
 - [2.3.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.3) — Keep them separated
+- [2.4.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.4) — The project, step 9
 
 ## Namespaces
 
 | Namespace | Applications |
 | --- | --- |
 | `exercises` | Log output (`log_output`), Ping-pong (`ping_pong`) |
-| `default` | The project (`the_project`, `todo_backend`) |
+| `project` | The project (`the_project`, `todo_backend`) and its PersistentVolumeClaim `the-project-claim` |
 
 The namespace manifests are in [namespaces](namespaces). Create a namespace before applying the manifests of its applications:
 
 ```bash
 kubectl apply -f namespaces/exercises.yaml
+kubectl apply -f namespaces/project.yaml
 ```
