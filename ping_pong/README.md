@@ -6,9 +6,68 @@ Ping-pong application for the University of Helsinki DevOps with Kubernetes cour
 - `GET /pings` responds with the current number of pongs as plain text, for example `3`. It does not change the counter. The Log output application uses this endpoint.
 - Other paths return `404`.
 
-The counter is kept in memory, so it starts from `0` when the pod starts. The application no longer uses a persistent volume: the Log output application gets the number of pongs over HTTP instead of reading a shared file.
+## PostgreSQL counter
 
-The server uses the `PORT` environment variable to choose the port. If `PORT` is not set, port `3000` is used.
+The counter is saved in a PostgreSQL database, so it continues from the same number after the ping-pong pod or the database pod restarts.
+
+PostgreSQL (`postgres:17`) runs as a StatefulSet with one replica. Its data is on a volume created from `volumeClaimTemplates` with the K3s `local-path` storage class. The PersistentVolumeClaim `postgres-data-postgres-0` stays when the pod is deleted, so the data is kept.
+
+When the application connects to the database, it creates the table and the counter row if they do not exist. Existing data is never overwritten:
+
+```sql
+CREATE TABLE IF NOT EXISTS pingpong_counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
+INSERT INTO pingpong_counter (id, value) VALUES ($1, 0) ON CONFLICT (id) DO NOTHING;
+```
+
+`GET /pingpong` increases the counter with one atomic statement. It returns the value before the increase, so parallel requests never get the same number:
+
+```sql
+UPDATE pingpong_counter SET value = value + 1 WHERE id = $1 RETURNING value - 1 AS pong;
+```
+
+`GET /pings` reads the value:
+
+```sql
+SELECT value FROM pingpong_counter WHERE id = $1;
+```
+
+All queries use parameters (`$1`).
+
+If the database is not ready yet, the application keeps trying to connect every 3 seconds. While the database is not available, `/pingpong` and `/pings` return `503`. The counter is never shown as `0` because of a database problem. Log output then shows `Ping / Pongs: unavailable`.
+
+## Configuration
+
+The source code has no hard-coded ports, hosts or credentials. All settings are environment variables without default values. If one is missing, the application prints `Environment variable ... is not set` and stops.
+
+| Variable | Value in Kubernetes | Where it is set |
+| --- | --- | --- |
+| `PORT` | `3000` | `manifests/deployment.yaml` |
+| `PGHOST` | `postgres-svc` | `manifests/deployment.yaml` |
+| `PGPORT` | `5432` | `manifests/deployment.yaml` |
+| `PGDATABASE` | key `POSTGRES_DB` | Secret `postgres-secret` |
+| `PGUSER` | key `POSTGRES_USER` | Secret `postgres-secret` |
+| `PGPASSWORD` | key `POSTGRES_PASSWORD` | Secret `postgres-secret` |
+
+The PostgreSQL StatefulSet reads the same Secret with `envFrom`, so the database is created with the same database name, user and password.
+
+## Database Secret
+
+The Secret is **not** in the repository, because the repository is public. Create it by hand before PostgreSQL is deployed. The password is generated randomly and is not printed:
+
+```bash
+kubectl create secret generic postgres-secret -n exercises \
+  --from-literal=POSTGRES_DB=pingpong \
+  --from-literal=POSTGRES_USER=pingpong \
+  --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+```
+
+Check that it exists (the values are not shown):
+
+```bash
+kubectl describe secret postgres-secret -n exercises
+```
+
+PostgreSQL uses these values only the first time, when the data volume is empty. If the Secret is created again later with another password, the database still has the old password. Then ping-pong cannot connect.
 
 ## Docker
 
@@ -17,53 +76,93 @@ Run these commands from the `ping_pong` directory.
 Build the image:
 
 ```bash
-docker build -t ingadivra/ping-pong:2.1 .
+docker build -t ingadivra/ping-pong:2.7 .
 ```
 
 Push the image to Docker Hub:
 
 ```bash
-docker push ingadivra/ping-pong:2.1
+docker push ingadivra/ping-pong:2.7
 ```
+
+The Dockerfile installs the `pg` package with `npm ci --omit=dev` from `package-lock.json`.
 
 ## Kubernetes
 
-Run these commands from the `ping_pong` directory.
+All resources are in the `exercises` namespace, together with the Log output application.
 
-All resources of the application are in the `exercises` namespace (`namespace: exercises` in every manifest), together with the Log output application.
+The `manifests` directory contains:
 
-Create the namespace first (from the repository root):
+- `postgres.yaml`: the headless Service `postgres-svc` (port `5432`, `clusterIP: None`) and the StatefulSet `postgres`
+- `deployment.yaml`: the ping-pong Deployment
+- `service.yaml`: the ClusterIP Service `ping-pong-svc` (port `2346` → container port `3000`)
+
+The application has no Ingress of its own: the Ingress of the `log_output` application routes `/pingpong` to `ping-pong-svc`. `/pings` is used only inside the cluster, for example `http://ping-pong-svc:2346/pings`.
+
+Run these commands from the repository root.
+
+1. Create the namespace and the Secret (see above):
+
+   ```bash
+   kubectl apply -f namespaces/exercises.yaml
+   ```
+
+2. Deploy PostgreSQL and wait until it is ready:
+
+   ```bash
+   kubectl apply -f ping_pong/manifests/postgres.yaml
+   kubectl rollout status statefulset/postgres -n exercises
+   kubectl get statefulset,pods,pvc -n exercises
+   ```
+
+3. Check the SQL connection inside the database pod:
+
+   ```bash
+   kubectl exec -n exercises postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version();"'
+   ```
+
+4. Deploy ping-pong and Log output:
+
+   ```bash
+   kubectl apply -f ping_pong/manifests
+   kubectl apply -f log_output/manifests
+   kubectl get pods,svc,ing -n exercises
+   kubectl logs -n exercises deployment/ping-pong
+   ```
+
+   The log shows `Connected to PostgreSQL at postgres-svc:5432, database pingpong`.
+
+5. Send requests:
+
+   ```bash
+   curl http://localhost:8081/pingpong
+   curl http://localhost:8081/pingpong
+   curl http://localhost:8081/
+   kubectl run -it --rm debug -n exercises --image=busybox --restart=Never -- wget -qO- http://ping-pong-svc:2346/pings
+   ```
+
+6. See the counter in the database:
+
+   ```bash
+   kubectl exec -n exercises postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT * FROM pingpong_counter;"'
+   ```
+
+## Check that the counter is kept
+
+Delete the ping-pong pod. The Deployment creates a new one, and the counter continues:
 
 ```bash
-kubectl apply -f namespaces/exercises.yaml
-```
-
-The `manifests` directory contains a Deployment and a ClusterIP Service (`ping-pong-svc`, port `2346` → container port `3000`).
-
-Inside the cluster, pods in the `exercises` namespace reach the application through the Service DNS name, for example `http://ping-pong-svc:2346/pings`. From another namespace the full name is needed: `http://ping-pong-svc.exercises:2346/pings`.
-
-The application has no Ingress of its own: the Ingress of the `log_output` application routes `/pingpong` to `ping-pong-svc`, so apply the `log_output` manifests too. `/pings` is not routed by the Ingress, it is used only inside the cluster.
-
-Deploy the Deployment and the Service:
-
-```bash
-kubectl apply -f manifests
-```
-
-Check the pod and the service:
-
-```bash
-kubectl get pods,svc,ing -n exercises
-```
-
-Send requests through the shared Ingress:
-
-```bash
+kubectl delete pod -n exercises -l app=ping-pong
+kubectl rollout status deployment/ping-pong -n exercises
 curl http://localhost:8081/pingpong
 ```
 
-Check `/pings` from inside the cluster with a temporary BusyBox pod:
+Delete the PostgreSQL pod. The StatefulSet creates `postgres-0` again with the same PersistentVolumeClaim, and the counter continues:
 
 ```bash
-kubectl run -it --rm debug -n exercises --image=busybox --restart=Never -- wget -qO- http://ping-pong-svc:2346/pings
+kubectl delete pod -n exercises postgres-0
+kubectl rollout status statefulset/postgres -n exercises
+curl http://localhost:8081/pingpong
 ```
+
+While the database pod is starting, `/pingpong` can return `503` for a few seconds.
