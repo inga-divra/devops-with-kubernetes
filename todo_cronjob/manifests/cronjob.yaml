@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: todo-cronjob
+  namespace: project
+spec:
+  # At minute 0 of every hour
+  schedule: "0 * * * *"
+  # A new run does not start while the previous one is still running
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      # Stop a run that hangs, so it does not block the next hour
+      activeDeadlineSeconds: 300
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: todo-cronjob
+              image: ingadivra/todo-cronjob:2.9
+              env:
+                - name: RANDOM_ARTICLE_URL
+                  value: https://en.wikipedia.org/wiki/Special:Random
+                # Service of todo-backend in the same namespace
+                - name: TODO_BACKEND_URL
+                  value: http://todo-backend-svc:2347/todos
