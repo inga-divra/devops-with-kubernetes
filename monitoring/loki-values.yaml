@@ -1,0 +1,24 @@
+deploymentMode: SingleBinary
+
+singleBinary:
+  replicas: 1
+
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+
+loki:
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  useTestSchema: true
+
+# Not in the course values: by default the chart also starts a memcached
+# chunks cache that requests about 9.8 GB of memory. In a small k3d cluster
+# that pod stays Pending, so the cache is turned off.
+chunksCache:
+  enabled: false

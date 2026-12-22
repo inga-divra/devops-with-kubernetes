@@ -4,8 +4,39 @@ Backend for the course project ([the_project](../the_project)) of the University
 
 - `GET /todos` returns all todos as JSON, for example `[{"id":1,"text":"Learn Kubernetes"}]`.
 - `POST /todos` creates a todo. The body is JSON: `{"text": "Learn Kubernetes"}`. The response is `201` with the new todo.
-  - The text is trimmed. It must not be empty and must be at most 140 characters, otherwise the response is `400` with an error message.
 - Other paths return `404`.
+
+## Validation
+
+The backend checks every todo itself, so a too long todo is blocked even when it is sent directly with curl or Postman, not through the form of the_project:
+
+1. The body must be JSON (`400`, reason `invalid_json`) and at most 10 KB (reason `body_too_large`).
+2. It must have a `text` string (`400`, reason `missing_text`).
+3. Spaces at the start and at the end are removed (`trim`). Spaces inside the text stay.
+4. After that the text must not be empty (`400`, reason `empty_text`).
+5. It must be at most 140 characters (`400`, reason `too_long`). The length is JavaScript `text.length`, the same way the browser counts `maxlength="140"` in the form: an emoji outside the basic range counts as 2.
+
+A rejected todo is never inserted into PostgreSQL. The column is also `VARCHAR(140)`, so the database itself would not accept a longer text.
+
+## Logging
+
+Every request and every todo sent to the backend is logged to stdout (errors to stderr), one JSON object per line. Kubernetes keeps these logs, and Alloy sends them to Loki, so they can be searched in Grafana (see [monitoring](../monitoring)).
+
+| `event` | When | Fields |
+| --- | --- | --- |
+| `TODO_CREATED` | the todo was saved (`201`) | `id`, `text`, `length` |
+| `TODO_REJECTED` | the todo was not accepted (`400`), logged before the response is sent | `reason`, `text` and `length` (or `body` for invalid JSON) |
+| `TODO_FAILED` | the database did not answer (`503`) | `reason`, `text`, `length` |
+| `HTTP_REQUEST` | every request, when the response is sent | `method`, `path`, `status`, `duration_ms` |
+| `TODOS_LIST_FAILED`, `DB_CONNECTED`, `DB_UNAVAILABLE`, `DB_CONNECTION_ERROR`, `SERVER_STARTED` | database and server state | `reason` and similar |
+
+Every line also has `time` and `outcome` (`ok`, `created`, `rejected`, `failed` or `error`). Example of a rejected todo:
+
+```json
+{"time":"2026-12-22T09:41:11.579Z","event":"TODO_REJECTED","outcome":"rejected","status":400,"reason":"too_long","text":"TOO-LONG-TODO-2.10 xxxx...","length":165,"max_length":140}
+```
+
+Request headers, the database password and other secrets are never logged.
 
 ## PostgreSQL
 
@@ -71,13 +102,13 @@ Run these commands from the `todo_backend` directory.
 Build the image:
 
 ```bash
-docker build -t ingadivra/todo-backend:2.8 .
+docker build -t ingadivra/todo-backend:2.10 .
 ```
 
 Push the image to Docker Hub:
 
 ```bash
-docker push ingadivra/todo-backend:2.8
+docker push ingadivra/todo-backend:2.10
 ```
 
 The Dockerfile installs the `pg` package with `npm ci --omit=dev` from `package-lock.json`.
@@ -170,3 +201,72 @@ kubectl rollout status statefulset/todo-postgres -n project
 ```
 
 While the database pod is starting, the page can show `Could not load todos, try again later.` for a few seconds.
+
+## Check validation and logs (Exercise 2.10)
+
+The monitoring stack must be running, see [monitoring/README.md](../monitoring/README.md).
+
+todo-backend has no Ingress, so open a port forward to its Service. Keep this command running in its own terminal:
+
+```bash
+kubectl port-forward -n project svc/todo-backend-svc 2347:2347
+```
+
+In another terminal, send a todo that is longer than 140 characters. It starts with a marker that is easy to search for:
+
+```bash
+MSG="TOO-LONG-TODO-2.10-$(date +%s) $(printf 'x%.0s' $(seq 1 140))"
+echo "${MSG:0:30}... length ${#MSG}"
+curl -s -w '\nHTTP %{http_code}\n' -X POST -H 'Content-Type: application/json' -d "{\"text\":\"$MSG\"}" http://localhost:2347/todos
+```
+
+The answer is `{"error":"Todo text must be at most 140 characters"}` and `HTTP 400`.
+
+Check that it was not saved (both commands print `0`):
+
+```bash
+curl -s http://localhost:2347/todos | grep -c TOO-LONG-TODO-2.10
+kubectl exec -n project todo-postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM todos WHERE text LIKE '"'"'TOO-LONG-TODO-2.10%'"'"';"'
+```
+
+Send a valid todo. The answer is the new todo and `HTTP 201`, and it is in the list:
+
+```bash
+curl -s -w '\nHTTP %{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{"text":"Valid todo for exercise 2.10"}' http://localhost:2347/todos
+curl -s http://localhost:2347/todos
+```
+
+See the log lines with `kubectl`:
+
+```bash
+kubectl logs -n project deployment/todo-backend --tail=20
+kubectl logs -n project deployment/todo-backend | grep TODO_REJECTED
+```
+
+See them in Grafana:
+
+```bash
+kubectl port-forward --namespace monitoring svc/grafana 3000:80
+```
+
+Open http://localhost:3000 (`admin` / `admin`) → **Explore** → data source **Loki** → **Code** mode. First check in the **Label browser** that the label `namespace` has the value `project`. Then run:
+
+```logql
+{namespace="project"} |= "TOO-LONG-TODO-2.10"
+```
+
+```logql
+{namespace="project"} |= "TODO_REJECTED"
+```
+
+The log lines are JSON, so Loki can parse them and filter by field:
+
+```logql
+{namespace="project"} | json | event="TODO_REJECTED" | reason="too_long"
+```
+
+```logql
+{namespace="project"} | json | event=~"TODO_CREATED|TODO_REJECTED"
+```
+
+The old todos are still there: open http://localhost:8081/ or run `curl -s http://localhost:2347/todos`. Only the backend image changed. The database, its volume and its Secret are the same.

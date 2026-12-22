@@ -24,6 +24,19 @@ const MAX_BODY_BYTES = 10 * 1024
 // How long to wait before trying to set up the database again
 const DB_RETRY_MS = 3000
 
+// Logs are written as one JSON object per line to stdout (errors to stderr).
+// Kubernetes keeps them, and Alloy sends them to Loki, so they can be searched in
+// Grafana. Only the event and the todo text are logged, never request headers
+// or database credentials.
+const log = (event, fields = {}) => {
+  const line = JSON.stringify({ time: new Date().toISOString(), event, ...fields })
+  if (fields.outcome === 'error') {
+    console.error(line)
+  } else {
+    console.log(line)
+  }
+}
+
 const pool = new Pool({
   host: PGHOST,
   port: Number(PGPORT),
@@ -36,7 +49,7 @@ const pool = new Pool({
 // An idle connection can break, for example when the database pod restarts.
 // Without this handler the error would crash the application.
 pool.on('error', (error) => {
-  console.error(`Database connection error: ${error.message}`)
+  log('DB_CONNECTION_ERROR', { outcome: 'error', reason: error.message })
 })
 
 let dbReady = false
@@ -57,9 +70,9 @@ const waitForDb = async () => {
     try {
       await initDb()
       dbReady = true
-      console.log(`Connected to PostgreSQL at ${PGHOST}:${PGPORT}, database ${PGDATABASE}`)
+      log('DB_CONNECTED', { outcome: 'ok', host: PGHOST, port: PGPORT, database: PGDATABASE })
     } catch (error) {
-      console.error(`Database is not available yet (${error.message}), retrying in ${DB_RETRY_MS} ms`)
+      log('DB_UNAVAILABLE', { outcome: 'error', reason: error.message, retry_ms: DB_RETRY_MS })
       await new Promise((resolve) => setTimeout(resolve, DB_RETRY_MS))
     }
   }
@@ -72,11 +85,14 @@ const sendJson = (res, statusCode, data) => {
 }
 
 // If the database does not answer, the response is 503, never an empty list.
-const sendDbError = (res, error) => {
-  if (error) {
-    console.error(`Database query failed: ${error.message}`)
-  }
+const sendDbError = (res) => {
   sendJson(res, 503, { error: 'Database is not available, try again later' })
+}
+
+// Every rejected todo is logged with the reason and the text before the 400 is sent.
+const rejectTodo = (res, reason, message, fields = {}) => {
+  log('TODO_REJECTED', { outcome: 'rejected', status: 400, reason, ...fields })
+  sendJson(res, 400, { error: message })
 }
 
 const readBody = (req) =>
@@ -96,6 +112,7 @@ const readBody = (req) =>
 
 const getTodos = async (res) => {
   if (!dbReady) {
+    log('TODOS_LIST_FAILED', { outcome: 'error', status: 503, reason: 'database_not_ready' })
     sendDbError(res)
     return
   }
@@ -103,44 +120,77 @@ const getTodos = async (res) => {
     const result = await pool.query('SELECT id, text FROM todos ORDER BY id')
     sendJson(res, 200, result.rows)
   } catch (error) {
-    sendDbError(res, error)
+    log('TODOS_LIST_FAILED', { outcome: 'error', status: 503, reason: error.message })
+    sendDbError(res)
   }
 }
 
 const createTodo = async (req, res) => {
-  let data
+  let body
   try {
-    data = JSON.parse(await readBody(req))
-  } catch {
-    sendJson(res, 400, { error: 'Request body must be JSON, for example {"text": "Buy milk"}' })
+    body = await readBody(req)
+  } catch (error) {
+    rejectTodo(res, 'body_too_large', `Request body must be at most ${MAX_BODY_BYTES} bytes`)
     return
   }
 
-  const text = typeof data?.text === 'string' ? data.text.trim() : ''
+  let data
+  try {
+    data = JSON.parse(body)
+  } catch {
+    rejectTodo(res, 'invalid_json', 'Request body must be JSON, for example {"text": "Buy milk"}', { body })
+    return
+  }
+
+  if (typeof data?.text !== 'string') {
+    rejectTodo(res, 'missing_text', 'Request body must have a "text" string, for example {"text": "Buy milk"}')
+    return
+  }
+
+  // Spaces at the start and the end are removed before the length is checked.
+  const text = data.text.trim()
   if (text.length === 0) {
-    sendJson(res, 400, { error: 'Todo text must not be empty' })
+    rejectTodo(res, 'empty_text', 'Todo text must not be empty', { text, length: 0 })
     return
   }
   if (text.length > MAX_LENGTH) {
-    sendJson(res, 400, { error: `Todo text must be at most ${MAX_LENGTH} characters` })
+    rejectTodo(res, 'too_long', `Todo text must be at most ${MAX_LENGTH} characters`, {
+      text,
+      length: text.length,
+      max_length: MAX_LENGTH,
+    })
     return
   }
 
   if (!dbReady) {
+    log('TODO_FAILED', { outcome: 'error', status: 503, reason: 'database_not_ready', text, length: text.length })
     sendDbError(res)
     return
   }
   try {
     const result = await pool.query('INSERT INTO todos (text) VALUES ($1) RETURNING id, text', [text])
     const todo = result.rows[0]
-    console.log(`Created todo ${todo.id}: ${todo.text}`)
+    log('TODO_CREATED', { outcome: 'created', status: 201, id: todo.id, text: todo.text, length: todo.text.length })
     sendJson(res, 201, todo)
   } catch (error) {
-    sendDbError(res, error)
+    log('TODO_FAILED', { outcome: 'error', status: 503, reason: error.message, text, length: text.length })
+    sendDbError(res)
   }
 }
 
 const server = http.createServer((req, res) => {
+  // Request log: one line for every request when the response is sent.
+  const started = Date.now()
+  res.on('finish', () => {
+    log('HTTP_REQUEST', {
+      outcome: res.statusCode < 400 ? 'ok' : 'failed',
+      method: req.method,
+      path: req.url,
+      status: res.statusCode,
+      duration_ms: Date.now() - started,
+    })
+  })
+
   if (req.url === '/todos' && req.method === 'GET') {
     getTodos(res)
     return
@@ -155,7 +205,7 @@ const server = http.createServer((req, res) => {
 })
 
 server.listen(PORT, () => {
-  console.log(`Server started in port ${PORT}`)
+  log('SERVER_STARTED', { outcome: 'ok', port: PORT })
 })
 
 waitForDb()

@@ -31,6 +31,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [2.7.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.7/ping_pong) — Stateful applications
 - [2.8.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.8/todo_backend) — The project, step 11
 - [2.9.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.9/todo_cronjob) — The project, step 12
+- [2.10.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.10) — The project, step 13
 
 ## Namespaces
 
@@ -38,6 +39,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 | --- | --- |
 | `exercises` | Log output (`log_output`), Ping-pong (`ping_pong`) and its PostgreSQL StatefulSet `postgres` (Secret `postgres-secret` is created by hand) |
 | `project` | The project (`the_project`, `todo_backend`), its PersistentVolumeClaim `the-project-claim` and the todo PostgreSQL StatefulSet `todo-postgres` (Secret `todo-postgres-secret` is created by hand) and the CronJob `todo-cronjob` (`todo_cronjob`) |
+| `monitoring` | Prometheus, Loki, Alloy and Grafana installed with Helm, values files in [monitoring](monitoring) |
 
 The namespace manifests are in [namespaces](namespaces). Create a namespace before applying the manifests of its applications:
 
