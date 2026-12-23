@@ -108,3 +108,13 @@ Check the logs of each container:
 kubectl logs -n exercises deployment/log-output -c log-output-writer
 kubectl logs -n exercises deployment/log-output -c log-output-reader
 ```
+
+## Google Kubernetes Engine (exercise 3.2)
+
+Log output and Ping-pong also run in GKE behind one GKE Ingress: `/` goes to Log output and `/pingpong` to Ping-pong. The manifests and step-by-step instructions are in [manifests-gke](manifests-gke/README.md).
+
+The code is the same. The differences from the k3d setup above:
+
+- The images `ingadivra/log-output-writer:3.2` and `ingadivra/log-output-reader:3.2` are built for `linux/amd64` and `linux/arm64` with `docker buildx`, because GKE nodes are amd64.
+- The Service `log-output-svc` is `NodePort`, as the GKE Ingress needs.
+- The Ingress has no Traefik-specific settings. Its load balancer checks the backends with `GET /`, and the reader already answers `200` there.

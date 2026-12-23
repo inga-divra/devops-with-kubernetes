@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: log-output-config
+  namespace: exercises
+data:
+  # Mounted as a file into the reader container
+  information.txt: |
+    this text is from file
+  # Set as an environment variable in the reader container
+  MESSAGE: "hello world"

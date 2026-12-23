@@ -4,6 +4,7 @@ Ping-pong application for the University of Helsinki DevOps with Kubernetes cour
 
 - `GET /pingpong` responds with `pong 0`, then `pong 1`, `pong 2` and so on.
 - `GET /pings` responds with the current number of pongs as plain text, for example `3`. It does not change the counter. The Log output application uses this endpoint.
+- `GET /` responds with `200 ok`. It is for the health check of the GKE Ingress (exercise 3.2). It does not use the database and does not change the counter.
 - Other paths return `404`.
 
 ## PostgreSQL counter
@@ -177,3 +178,11 @@ The application code is the same. The differences from the k3d setup above:
 - The Service `ping-pong-svc` is a `LoadBalancer` on port `80`, so there is no Ingress. The application is at `http://EXTERNAL-IP/pingpong`.
 - The PostgreSQL volume has no `storageClassName`, so GKE creates a Persistent Disk with its default StorageClass.
 - The Secret `postgres-secret` is created by hand in the GKE cluster, with the same command as above.
+
+## GKE Ingress (exercise 3.2)
+
+In exercise 3.2, Ping-pong and Log output share one GKE Ingress: `/pingpong` goes to Ping-pong and `/` to Log output. The instructions are in [../log_output/manifests-gke](../log_output/manifests-gke/README.md).
+
+- Image `ingadivra/ping-pong:3.2`, built for `linux/amd64` and `linux/arm64`. It adds `GET /` → `200 ok`, because the load balancer of a GKE Ingress checks every backend with `GET /`.
+- [manifests-gke-ingress](manifests-gke-ingress): the Deployment and the `NodePort` Service `ping-pong-svc` (port `2346` → `3000`).
+- PostgreSQL uses the same file as in exercise 3.1, [manifests-gke/postgres.yaml](manifests-gke/postgres.yaml).

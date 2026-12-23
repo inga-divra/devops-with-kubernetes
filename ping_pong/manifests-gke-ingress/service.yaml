@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ping-pong-svc
+  namespace: exercises
+spec:
+  # NodePort, so that the GKE Ingress (log_output/manifests-gke/ingress.yaml)
+  # can send traffic to it. There is no LoadBalancer Service in exercise 3.2.
+  type: NodePort
+  selector:
+    app: ping-pong
+  ports:
+    - protocol: TCP
+      # Log output reads http://ping-pong-svc:2346/pings inside the cluster
+      port: 2346
+      targetPort: 3000
