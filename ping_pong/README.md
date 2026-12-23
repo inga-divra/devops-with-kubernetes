@@ -166,3 +166,14 @@ curl http://localhost:8081/pingpong
 ```
 
 While the database pod is starting, `/pingpong` can return `503` for a few seconds.
+
+## Google Kubernetes Engine (exercise 3.1)
+
+The same application also runs in a GKE cluster. The manifests and step-by-step instructions are in [manifests-gke](manifests-gke/README.md).
+
+The application code is the same. The differences from the k3d setup above:
+
+- The image `ingadivra/ping-pong:3.1` is built for `linux/amd64` and `linux/arm64` with `docker buildx`, because GKE nodes are amd64.
+- The Service `ping-pong-svc` is a `LoadBalancer` on port `80`, so there is no Ingress. The application is at `http://EXTERNAL-IP/pingpong`.
+- The PostgreSQL volume has no `storageClassName`, so GKE creates a Persistent Disk with its default StorageClass.
+- The Secret `postgres-secret` is created by hand in the GKE cluster, with the same command as above.

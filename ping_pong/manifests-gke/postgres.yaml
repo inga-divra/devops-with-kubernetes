@@ -1,0 +1,70 @@
+# PostgreSQL for the Ping-pong counter in Google Kubernetes Engine (GKE).
+# The Secret postgres-secret is not in the repository. Create it first, see README.md.
+# Same as ../manifests/postgres.yaml, but without storageClassName:
+# GKE uses its default StorageClass and creates a Persistent Disk for the claim.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-svc
+  namespace: exercises
+spec:
+  # Headless Service: the DNS name points directly to the StatefulSet pod
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: exercises
+spec:
+  serviceName: postgres-svc
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          ports:
+            - name: postgres
+              containerPort: 5432
+          # POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB
+          envFrom:
+            - secretRef:
+                name: postgres-secret
+          env:
+            # The data is in a subdirectory of the volume, so initdb always
+            # gets an empty directory.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        # No storageClassName: the default StorageClass of GKE is used.
+        resources:
+          requests:
+            storage: 1Gi

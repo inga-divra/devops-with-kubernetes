@@ -33,6 +33,10 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [2.9.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.9/todo_cronjob) — The project, step 12
 - [2.10.](https://github.com/inga-divra/devops-with-kubernetes/tree/2.10) — The project, step 13
 
+### Chapter 4
+
+- [3.1.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.1/ping_pong) — Pingpong GKE
+
 ## Namespaces
 
 | Namespace | Applications |
@@ -47,3 +51,5 @@ The namespace manifests are in [namespaces](namespaces). Create a namespace befo
 kubectl apply -f namespaces/exercises.yaml
 kubectl apply -f namespaces/project.yaml
 ```
+
+From exercise 3.1, some applications also run in Google Kubernetes Engine (GKE). Ping-pong uses the same `exercises` namespace there, with its own manifests in [ping_pong/manifests-gke](ping_pong/manifests-gke).
