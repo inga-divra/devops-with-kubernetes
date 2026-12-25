@@ -1,0 +1,117 @@
+# Exercise 3.6: automatic deployment of the project to GKE.
+#
+# On every push to main that changes the project, this workflow
+#   1. logs in to Google Cloud with Workload Identity Federation (no JSON key),
+#   2. builds the three project images and pushes them to Artifact Registry,
+#      tagged with the commit SHA,
+#   3. sets these images in project/kustomization.yaml (only in the runner,
+#      nothing is committed) and applies the result to the namespace project.
+#
+# PostgreSQL (postgres:17), its Secret and both PersistentVolumeClaims are not
+# rebuilt or recreated: kubectl apply only updates what changed.
+# Setup: project/README.md, section "Automatic deployment (exercise 3.6)".
+name: Deploy the project to GKE
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'the_project/**'
+      - 'todo_backend/**'
+      - 'todo_cronjob/**'
+      - 'project/**'
+      - '.github/workflows/project.yaml'
+      - '!**/*.md'
+  # Run by hand from the Actions tab
+  workflow_dispatch:
+
+# id-token: write lets the job get a GitHub OIDC token for Google Cloud
+permissions:
+  contents: read
+  id-token: write
+
+# Two deployments never run at the same time; a new one waits for the old one
+concurrency:
+  group: deploy-project
+  cancel-in-progress: false
+
+env:
+  GKE_CLUSTER: dwk-cluster
+  GKE_ZONE: europe-north1-b
+  REGISTRY: europe-north1-docker.pkg.dev
+  REPOSITORY: dwk-project
+  NAMESPACE: project
+  TAG: ${{ github.sha }}
+
+jobs:
+  build-publish-deploy:
+    name: Build, publish and deploy
+    runs-on: ubuntu-latest
+    # The secrets GKE_PROJECT, SERVICE_ACCOUNT and WORKLOAD_IDENTITY_PROVIDER
+    # are environment secrets of this GitHub environment (only branch main)
+    environment: GKE_PROJECT
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud --quiet auth configure-docker "$REGISTRY"
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.GKE_CLUSTER }}
+          location: ${{ env.GKE_ZONE }}
+          project_id: ${{ secrets.GKE_PROJECT }}
+
+      - name: Set image names
+        env:
+          PROJECT_ID: ${{ secrets.GKE_PROJECT }}
+        run: |
+          IMAGE_BASE="$REGISTRY/$PROJECT_ID/$REPOSITORY"
+          echo "FRONTEND_IMAGE=$IMAGE_BASE/the-project:$TAG" >> "$GITHUB_ENV"
+          echo "BACKEND_IMAGE=$IMAGE_BASE/todo-backend:$TAG" >> "$GITHUB_ENV"
+          echo "CRONJOB_IMAGE=$IMAGE_BASE/todo-cronjob:$TAG" >> "$GITHUB_ENV"
+
+      # The runner is linux/amd64, the same as the GKE nodes
+      - name: Build
+        run: |
+          docker build --tag "$FRONTEND_IMAGE" the_project
+          docker build --tag "$BACKEND_IMAGE" todo_backend
+          docker build --tag "$CRONJOB_IMAGE" todo_cronjob
+
+      - name: Publish
+        run: |
+          docker push "$FRONTEND_IMAGE"
+          docker push "$BACKEND_IMAGE"
+          docker push "$CRONJOB_IMAGE"
+
+      - name: Set up Kustomize
+        uses: imranismail/setup-kustomize@v2
+
+      - name: Deploy
+        working-directory: project
+        run: |
+          kustomize edit set image \
+            "ingadivra/the-project=$FRONTEND_IMAGE" \
+            "ingadivra/todo-backend=$BACKEND_IMAGE" \
+            "ingadivra/todo-cronjob=$CRONJOB_IMAGE"
+          kustomize build . | kubectl apply -f -
+
+      - name: Wait for the rollout
+        run: |
+          kubectl rollout status deployment/todo-backend -n "$NAMESPACE" --timeout=300s
+          kubectl rollout status deployment/the-project -n "$NAMESPACE" --timeout=300s
+          kubectl get deployment,cronjob -n "$NAMESPACE" -o wide
+          kubectl get pods,svc,pvc -n "$NAMESPACE"

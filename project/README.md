@@ -223,3 +223,207 @@ Finally, switch kubectl back to the local cluster:
 ```bash
 kubectl config use-context k3d-k3s-default
 ```
+
+## Automatic deployment (exercise 3.6)
+
+The GitHub Actions workflow [../.github/workflows/project.yaml](../.github/workflows/project.yaml) deploys the project to GKE on every push to `main` that changes `the_project`, `todo_backend`, `todo_cronjob`, `project` or the workflow itself (changes to `.md` files only do not start it). It can also be started by hand from the Actions tab (`workflow_dispatch`).
+
+What the workflow does:
+
+1. Logs in to Google Cloud with Workload Identity Federation. GitHub gives the job a short-lived OIDC token, and Google Cloud exchanges it for a token of the service account `github-project-deployer`. There is no service account JSON key anywhere.
+2. Builds `the-project`, `todo-backend` and `todo-cronjob` from their directories and pushes them to Artifact Registry, tagged with the commit SHA:
+   `europe-north1-docker.pkg.dev/PROJECT_ID/dwk-project/the-project:COMMIT_SHA` (the same for the other two). PostgreSQL uses the public `postgres:17` image and is not built.
+3. Runs `kustomize edit set image` in the runner, so `kustomization.yaml` uses exactly these images (the file in the repository is not changed), and applies `kustomize build . | kubectl apply -f -`.
+4. Waits for `kubectl rollout status` of `todo-backend` and `the-project`.
+
+`kubectl apply` only updates the resources that changed. The Secret `todo-postgres-secret` is not part of the Kustomization and is never touched. The two PersistentVolumeClaims and the StatefulSet `todo-postgres` keep their specs, so the disks and the todos stay. The frontend keeps `strategy: Recreate` (see [Differences from the local k3d setup](#differences-from-the-local-k3d-setup)): its disk is ReadWriteOnce, so the old pod stops before the new one starts.
+
+The only workflow in the repository is this one. It deploys nothing but the `project` directory, and its Kubernetes permissions are limited to the namespace `project`.
+
+### Permissions
+
+| Who | Role | Scope | Why |
+| --- | --- | --- | --- |
+| Service account `github-project-deployer` | `roles/artifactregistry.writer` | Artifact Registry repository `dwk-project` | push the images |
+| Service account `github-project-deployer` | `roles/container.clusterViewer` | project | find the cluster and get its credentials |
+| Service account `github-project-deployer` | Kubernetes ClusterRole `edit` (RoleBinding) | namespace `project` only | apply the manifests, wait for the rollout |
+| GitHub Actions of `inga-divra/devops-with-kubernetes` on `refs/heads/main` | `roles/iam.workloadIdentityUser` | the service account | use the service account without a key |
+| GKE node service account | `roles/artifactregistry.reader` | Artifact Registry repository `dwk-project` | pull the images |
+
+The Workload Identity provider accepts only tokens of this repository (`assertion.repository`) from the `main` branch (`assertion.ref`). Other repositories, forks and other branches are rejected.
+
+### 1. Google Cloud setup (once)
+
+Run in a terminal where `gcloud` is logged in and the project is set:
+
+```bash
+PROJECT_ID=$(gcloud config get-value project)
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+GITHUB_REPO=inga-divra/devops-with-kubernetes
+SA_EMAIL="github-project-deployer@$PROJECT_ID.iam.gserviceaccount.com"
+echo "$PROJECT_ID $PROJECT_NUMBER $SA_EMAIL"
+```
+
+Enable the APIs:
+
+```bash
+gcloud services enable \
+  artifactregistry.googleapis.com \
+  iam.googleapis.com \
+  iamcredentials.googleapis.com \
+  sts.googleapis.com
+```
+
+Artifact Registry repository for the images:
+
+```bash
+gcloud artifacts repositories create dwk-project \
+  --repository-format=docker \
+  --location=europe-north1 \
+  --description="Images of the DevOps with Kubernetes project"
+```
+
+Service account and its roles:
+
+```bash
+gcloud iam service-accounts create github-project-deployer \
+  --display-name="GitHub Actions deployer of the project"
+
+gcloud artifacts repositories add-iam-policy-binding dwk-project \
+  --location=europe-north1 \
+  --member="serviceAccount:$SA_EMAIL" \
+  --role=roles/artifactregistry.writer
+
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:$SA_EMAIL" \
+  --role=roles/container.clusterViewer \
+  --condition=None
+```
+
+Let the GKE nodes pull the images. Check which service account the nodes use; `default` means the Compute Engine default service account:
+
+```bash
+gcloud container clusters describe dwk-cluster --zone=europe-north1-b \
+  --format='value(nodeConfig.serviceAccount)'
+
+gcloud artifacts repositories add-iam-policy-binding dwk-project \
+  --location=europe-north1 \
+  --member="serviceAccount:$PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
+  --role=roles/artifactregistry.reader
+```
+
+If the first command prints another service account than `default`, use that one as the member instead.
+
+Workload Identity pool and provider for GitHub, limited to this repository and its `main` branch:
+
+```bash
+gcloud iam workload-identity-pools create github-pool \
+  --location=global \
+  --display-name="GitHub Actions"
+
+gcloud iam workload-identity-pools providers create-oidc github-provider \
+  --location=global \
+  --workload-identity-pool=github-pool \
+  --display-name="devops-with-kubernetes repo" \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository == '$GITHUB_REPO' && assertion.ref == 'refs/heads/main'"
+```
+
+Allow only this repository to use the service account:
+
+```bash
+gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github-pool/attribute.repository/$GITHUB_REPO"
+```
+
+The full name of the provider, needed for GitHub in step 3:
+
+```bash
+gcloud iam workload-identity-pools providers describe github-provider \
+  --location=global \
+  --workload-identity-pool=github-pool \
+  --format='value(name)'
+```
+
+It looks like `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github-pool/providers/github-provider`.
+
+Check the restriction of the provider and of the service account:
+
+```bash
+gcloud iam workload-identity-pools providers describe github-provider \
+  --location=global \
+  --workload-identity-pool=github-pool \
+  --format='value(attributeCondition)'
+
+gcloud iam service-accounts get-iam-policy "$SA_EMAIL" \
+  --format='table(bindings.role,bindings.members)'
+```
+
+The condition must name `inga-divra/devops-with-kubernetes`, and `roles/iam.workloadIdentityUser` must be given only to `principalSet://.../github-pool/attribute.repository/inga-divra/devops-with-kubernetes`.
+
+### 2. Kubernetes permission (once per cluster)
+
+The namespace `project` and the Secret must already exist (steps 3 and 4 of the manual deployment above). Give the service account the `edit` role in the namespace `project` only:
+
+```bash
+GKE_CTX=$(kubectl config get-contexts -o name | grep '^gke_.*_europe-north1-b_dwk-cluster$')
+kubectl --context "$GKE_CTX" create rolebinding github-project-deployer \
+  -n project --clusterrole=edit --user="$SA_EMAIL"
+
+kubectl --context "$GKE_CTX" auth can-i patch deployments -n project --as="$SA_EMAIL"
+kubectl --context "$GKE_CTX" auth can-i patch deployments -n default --as="$SA_EMAIL"
+kubectl --context "$GKE_CTX" auth can-i get secrets -n project --as="$SA_EMAIL"
+```
+
+Expected: `yes`, `no`, `yes`. (`edit` can read Secrets in its namespace; the workflow does not use them.) The RoleBinding is part of the cluster: if the cluster is created again, create the namespace, the Secret and this RoleBinding again.
+
+### 3. GitHub setup (once)
+
+In the repository on GitHub: **Settings → Environments → New environment**, name `GKE_PROJECT`.
+
+- **Deployment branches and tags**: choose **Selected branches and tags** and add `main`.
+- **Environment secrets** → **Add environment secret**:
+
+| Name | Value |
+| --- | --- |
+| `GKE_PROJECT` | the project ID (`echo "$PROJECT_ID"`) |
+| `SERVICE_ACCOUNT` | the service account e-mail (`echo "$SA_EMAIL"`) |
+| `WORKLOAD_IDENTITY_PROVIDER` | the full provider name from the last command of step 1 |
+
+None of these values is a password, but they are kept out of the repository. There is no JSON key to store.
+
+### 4. Push and check
+
+Do steps 1–3 before pushing the workflow: the push of `.github/workflows/project.yaml` already starts the first run.
+
+After a push to `main`:
+
+1. On GitHub, open **Actions → Deploy the project to GKE** and the newest run. All steps must be green. The step **Wait for the rollout** shows `successfully rolled out` for `todo-backend` and `the-project`, and the images with the commit SHA.
+2. Check the cluster:
+
+   ```bash
+   git rev-parse HEAD
+   kubectl --context "$GKE_CTX" get deployment,cronjob -n project -o wide
+   kubectl --context "$GKE_CTX" get pods,pvc -n project
+   gcloud artifacts docker images list europe-north1-docker.pkg.dev/$PROJECT_ID/dwk-project --include-tags
+   ```
+
+   The images of `the-project`, `todo-backend` and `todo-cronjob` are `europe-north1-docker.pkg.dev/PROJECT_ID/dwk-project/...:SHA`, where `SHA` is the output of `git rev-parse HEAD`. The PersistentVolumeClaims have the same `VOLUME` names as before, so the disks were kept.
+
+3. Open `http://PROJECT_IP/`. The todos created before are still there.
+
+To see a deployment of a new version, change something small in the project (for example the text of the page in `the_project/index.js`), commit and push to `main`, and repeat the checks. The images get the new commit SHA.
+
+Note: after the workflow has run, the cluster uses the Artifact Registry images. Running `kubectl apply -k project` by hand would switch back to the Docker Hub images `3.5` from `kustomization.yaml`. Let the workflow deploy instead (Actions → **Run workflow**).
+
+### When the cluster is deleted
+
+The workflow cannot reach a deleted cluster, so a push would end with a failed run. To avoid that, disable it in **Actions → Deploy the project to GKE → ⋯ → Disable workflow**, and enable it again after the cluster, the namespace, the Secret and the RoleBinding are created again.
+
+The Workload Identity pool, the service account and the IAM bindings cost nothing. The images in Artifact Registry use a little storage; to delete them at the end of the course:
+
+```bash
+gcloud artifacts repositories delete dwk-project --location=europe-north1
+```
