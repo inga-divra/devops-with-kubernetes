@@ -1,0 +1,17 @@
+# Gateway for exercise 3.3. GKE creates a global external Application Load
+# Balancer for it. The Gateway API must be enabled in the cluster
+# (--gateway-api=standard), see README.md.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: log-output-gateway
+  namespace: exercises
+spec:
+  gatewayClassName: gke-l7-global-external-managed
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        kinds:
+          - kind: HTTPRoute

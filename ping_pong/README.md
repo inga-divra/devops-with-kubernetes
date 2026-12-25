@@ -186,3 +186,10 @@ In exercise 3.2, Ping-pong and Log output share one GKE Ingress: `/pingpong` goe
 - Image `ingadivra/ping-pong:3.2`, built for `linux/amd64` and `linux/arm64`. It adds `GET /` → `200 ok`, because the load balancer of a GKE Ingress checks every backend with `GET /`.
 - [manifests-gke-ingress](manifests-gke-ingress): the Deployment and the `NodePort` Service `ping-pong-svc` (port `2346` → `3000`).
 - PostgreSQL uses the same file as in exercise 3.1, [manifests-gke/postgres.yaml](manifests-gke/postgres.yaml).
+
+## GKE Gateway API (exercise 3.3)
+
+In exercise 3.3, the Ingress is replaced with the Gateway API. The HTTPRoute sends `/pingpong` to Ping-pong. The instructions are in [../log_output/manifests-gke-gateway](../log_output/manifests-gke-gateway/README.md).
+
+- [manifests-gke-gateway/service.yaml](manifests-gke-gateway/service.yaml): the `ClusterIP` Service `ping-pong-svc` (port `2346` → `3000`).
+- The Deployment ([manifests-gke-ingress/deployment.yaml](manifests-gke-ingress/deployment.yaml), image `3.2`) and PostgreSQL ([manifests-gke/postgres.yaml](manifests-gke/postgres.yaml)) are the same as in exercise 3.2. `GET /` → `200 ok` is used by the health check of the Gateway load balancer.

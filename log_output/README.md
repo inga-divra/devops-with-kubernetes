@@ -118,3 +118,12 @@ The code is the same. The differences from the k3d setup above:
 - The images `ingadivra/log-output-writer:3.2` and `ingadivra/log-output-reader:3.2` are built for `linux/amd64` and `linux/arm64` with `docker buildx`, because GKE nodes are amd64.
 - The Service `log-output-svc` is `NodePort`, as the GKE Ingress needs.
 - The Ingress has no Traefik-specific settings. Its load balancer checks the backends with `GET /`, and the reader already answers `200` there.
+
+## GKE Gateway API (exercise 3.3)
+
+In exercise 3.3, the Ingress is replaced with the Gateway API. The manifests and step-by-step instructions are in [manifests-gke-gateway](manifests-gke-gateway/README.md).
+
+- Gateway `log-output-gateway` with the GKE class `gke-l7-global-external-managed`, HTTP on port `80`.
+- HTTPRoute `log-output-route`: `/pingpong` → `ping-pong-svc`, `/` → `log-output-svc`.
+- The Service `log-output-svc` is `ClusterIP` again.
+- The code, the images (`3.2`), the ConfigMap and the Deployment are the same as in exercise 3.2.
