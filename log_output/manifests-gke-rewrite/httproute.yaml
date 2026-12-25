@@ -1,0 +1,37 @@
+# Routing rules for log-output-gateway in exercise 3.4.
+# The name is the same as in exercise 3.3 (log-output-route), so applying this
+# file updates the existing route instead of adding a second one.
+#
+# /pingpong is rewritten to / before the request reaches Ping-pong:
+#   /pingpong      -> /
+#   /pingpong/abc  -> /abc
+# The longest matching prefix wins, so everything else goes to Log output.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: log-output-route
+  namespace: exercises
+spec:
+  parentRefs:
+    - name: log-output-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /pingpong
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: ping-pong-svc
+          port: 2346
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: log-output-svc
+          port: 2345

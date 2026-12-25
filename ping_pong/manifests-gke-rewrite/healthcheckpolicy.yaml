@@ -1,0 +1,20 @@
+# Since image 3.4, GET / of Ping-pong increases the counter. Without this
+# policy the load balancer of the Gateway would check GET / every few seconds
+# and every check would add one pong. The health check uses /healthz instead,
+# which does not touch the database.
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: ping-pong-healthcheck
+  namespace: exercises
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        # The port is the serving port of the backend (container port 3000)
+        requestPath: /healthz
+  targetRef:
+    group: ""
+    kind: Service
+    name: ping-pong-svc

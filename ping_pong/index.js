@@ -107,15 +107,17 @@ const handle = async (res, action) => {
 }
 
 const server = http.createServer((req, res) => {
-  // Health check of the GKE Ingress load balancer: it expects 200 on GET /.
-  // It does not use the database and does not change the counter.
+  // Since exercise 3.4 the counter is at /. Clients still use /pingpong:
+  // the HTTPRoute rewrites /pingpong to / before the request reaches the app.
   if (req.method === 'GET' && req.url === '/') {
-    sendText(res, 200, 'ok')
+    handle(res, async () => `pong ${await nextPong()}`)
     return
   }
 
-  if (req.method === 'GET' && req.url === '/pingpong') {
-    handle(res, async () => `pong ${await nextPong()}`)
+  // Health check of the GKE load balancer (HealthCheckPolicy). It does not use
+  // the database and does not change the counter.
+  if (req.method === 'GET' && req.url === '/healthz') {
+    sendText(res, 200, 'ok')
     return
   }
 

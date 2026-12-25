@@ -2,10 +2,21 @@
 
 Ping-pong application for the University of Helsinki DevOps with Kubernetes course.
 
-- `GET /pingpong` responds with `pong 0`, then `pong 1`, `pong 2` and so on.
+The current code (image `3.4`, exercise 3.4):
+
+- `GET /` responds with `pong 0`, then `pong 1`, `pong 2` and so on. Clients use `/pingpong`: the GKE HTTPRoute rewrites `/pingpong` to `/`.
+- `GET /healthz` responds with `200 ok`. It is the health check of the GKE load balancer. It does not use the database and does not change the counter.
 - `GET /pings` responds with the current number of pongs as plain text, for example `3`. It does not change the counter. The Log output application uses this endpoint.
-- `GET /` responds with `200 ok`. It is for the health check of the GKE Ingress (exercise 3.2). It does not use the database and does not change the counter.
 - Other paths return `404`.
+
+Older images, used by the manifests of earlier exercises:
+
+| Image | Counter | Health check path | Used by |
+| --- | --- | --- | --- |
+| `2.7` | `GET /pingpong` | none | k3d (`manifests`) |
+| `3.1` | `GET /pingpong` | none | exercise 3.1 (`manifests-gke`) |
+| `3.2` | `GET /pingpong` | `GET /` → `200 ok` | exercises 3.2 and 3.3 (`manifests-gke-ingress`) |
+| `3.4` | `GET /` | `GET /healthz` → `200 ok` | exercise 3.4 (`manifests-gke-rewrite`) |
 
 ## PostgreSQL counter
 
@@ -193,3 +204,12 @@ In exercise 3.3, the Ingress is replaced with the Gateway API. The HTTPRoute sen
 
 - [manifests-gke-gateway/service.yaml](manifests-gke-gateway/service.yaml): the `ClusterIP` Service `ping-pong-svc` (port `2346` → `3000`).
 - The Deployment ([manifests-gke-ingress/deployment.yaml](manifests-gke-ingress/deployment.yaml), image `3.2`) and PostgreSQL ([manifests-gke/postgres.yaml](manifests-gke/postgres.yaml)) are the same as in exercise 3.2. `GET /` → `200 ok` is used by the health check of the Gateway load balancer.
+
+## Rewritten routing (exercise 3.4)
+
+Ping-pong serves the counter at `/`. The public address is still `/pingpong`: the HTTPRoute rewrites `/pingpong` to `/` with a `URLRewrite` filter (`ReplacePrefixMatch: /`). The instructions are in [../log_output/manifests-gke-rewrite](../log_output/manifests-gke-rewrite/README.md).
+
+- Image `ingadivra/ping-pong:3.4`, built for `linux/amd64` and `linux/arm64`: `GET /` → `pong N`, `GET /healthz` → `200 ok`.
+- [manifests-gke-rewrite/deployment.yaml](manifests-gke-rewrite/deployment.yaml): the Deployment with image `3.4`.
+- [manifests-gke-rewrite/healthcheckpolicy.yaml](manifests-gke-rewrite/healthcheckpolicy.yaml): the load balancer checks Ping-pong with `GET /healthz`. Without it, the default health check `GET /` would increase the counter every few seconds.
+- The Service ([manifests-gke-gateway/service.yaml](manifests-gke-gateway/service.yaml)) and PostgreSQL ([manifests-gke/postgres.yaml](manifests-gke/postgres.yaml)) are the same as in exercise 3.3.

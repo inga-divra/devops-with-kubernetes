@@ -127,3 +127,9 @@ In exercise 3.3, the Ingress is replaced with the Gateway API. The manifests and
 - HTTPRoute `log-output-route`: `/pingpong` → `ping-pong-svc`, `/` → `log-output-svc`.
 - The Service `log-output-svc` is `ClusterIP` again.
 - The code, the images (`3.2`), the ConfigMap and the Deployment are the same as in exercise 3.2.
+
+## Rewritten routing (exercise 3.4)
+
+In exercise 3.4, Ping-pong serves its counter at `/`, and the HTTPRoute rewrites the public path `/pingpong` to `/`. The manifests and step-by-step instructions are in [manifests-gke-rewrite](manifests-gke-rewrite/README.md).
+
+Log output itself does not change: the same code, images (`3.2`), ConfigMap, Deployment and Service as in exercise 3.3. `/` still goes to Log output, and it still reads the counter from `http://ping-pong-svc:2346/pings`.
