@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: the-project-svc
+spec:
+  # GKE creates a Google Cloud load balancer with a public IP address.
+  # Only the frontend is public; todo-backend stays inside the cluster.
+  type: LoadBalancer
+  selector:
+    app: the-project
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 3000

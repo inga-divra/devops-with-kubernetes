@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: todo-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: todo-backend
+  template:
+    metadata:
+      labels:
+        app: todo-backend
+    spec:
+      containers:
+        - name: todo-backend
+          # The tag is set in ../kustomization.yaml
+          image: ingadivra/todo-backend
+          env:
+            - name: PORT
+              value: "3000"
+            # Headless Service of the todo PostgreSQL StatefulSet
+            - name: PGHOST
+              value: todo-postgres-svc
+            - name: PGPORT
+              value: "5432"
+            # Database name, user and password come from the Secret
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: todo-postgres-secret
+                  key: POSTGRES_DB
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: todo-postgres-secret
+                  key: POSTGRES_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: todo-postgres-secret
+                  key: POSTGRES_PASSWORD

@@ -1,0 +1,14 @@
+# Volume for the cached image of the-project.
+# In k3d this claim is bound to a local PersistentVolume
+# (../../persistent_volume). In GKE there is no PersistentVolume file:
+# without storageClassName, GKE creates a Persistent Disk for the claim.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: the-project-claim
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

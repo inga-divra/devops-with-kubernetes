@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: the-project
+spec:
+  replicas: 1
+  # The Persistent Disk is ReadWriteOnce: it can be attached to one node only.
+  # With the default RollingUpdate the new pod could start on another node and
+  # wait forever for the disk. Recreate stops the old pod first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: the-project
+  template:
+    metadata:
+      labels:
+        app: the-project
+    spec:
+      volumes:
+        - name: project-data
+          persistentVolumeClaim:
+            claimName: the-project-claim
+      containers:
+        - name: the-project
+          # The tag is set in ../kustomization.yaml
+          image: ingadivra/the-project
+          # TODO_BACKEND_URL, IMAGE_URL and IMAGE_CACHE_MINUTES
+          envFrom:
+            - configMapRef:
+                name: the-project-config
+          # PORT must match targetPort of the-project-svc, IMAGE_PATH must be
+          # inside the volume mount below.
+          env:
+            - name: PORT
+              value: "3000"
+            - name: IMAGE_PATH
+              value: /usr/src/app/files/image.jpg
+          volumeMounts:
+            - name: project-data
+              mountPath: /usr/src/app/files

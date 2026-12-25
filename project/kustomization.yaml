@@ -1,0 +1,33 @@
+# The project (Todo app) for Google Kubernetes Engine, exercise 3.5.
+#
+#   kubectl kustomize project            # show the result, changes nothing
+#   kubectl apply -k project             # deploy
+#
+# The Secret todo-postgres-secret is not here (the repository is public).
+# Create it by hand first, see README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Every resource below goes to this namespace. The manifests have no namespace
+# of their own, and the apps use short Service names (todo-backend-svc), so the
+# same files work in another namespace too.
+namespace: project
+
+resources:
+  - manifests/todo-postgres.yaml
+  - manifests/todo-backend-deployment.yaml
+  - manifests/todo-backend-service.yaml
+  - manifests/the-project-configmap.yaml
+  - manifests/the-project-pvc.yaml
+  - manifests/the-project-deployment.yaml
+  - manifests/the-project-service.yaml
+  - manifests/todo-cronjob.yaml
+
+# The image tags are set only here. The manifests name the images without a tag.
+images:
+  - name: ingadivra/the-project
+    newTag: "3.5"
+  - name: ingadivra/todo-backend
+    newTag: "3.5"
+  - name: ingadivra/todo-cronjob
+    newTag: "3.5"

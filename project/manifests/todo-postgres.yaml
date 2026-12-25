@@ -1,0 +1,68 @@
+# PostgreSQL for the todos. Same as ../../todo_backend/manifests/postgres.yaml,
+# but without storageClassName: GKE uses its default StorageClass and creates
+# a Persistent Disk for the claim.
+# The Secret todo-postgres-secret is not in the repository, see ../README.md.
+apiVersion: v1
+kind: Service
+metadata:
+  name: todo-postgres-svc
+spec:
+  # Headless Service: the DNS name points directly to the StatefulSet pod
+  clusterIP: None
+  selector:
+    app: todo-postgres
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: todo-postgres
+spec:
+  serviceName: todo-postgres-svc
+  replicas: 1
+  selector:
+    matchLabels:
+      app: todo-postgres
+  template:
+    metadata:
+      labels:
+        app: todo-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          ports:
+            - name: postgres
+              containerPort: 5432
+          # POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB
+          envFrom:
+            - secretRef:
+                name: todo-postgres-secret
+          env:
+            # A new Persistent Disk has a lost+found directory. The data is in a
+            # subdirectory, so initdb always gets an empty directory.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: todo-postgres-data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: todo-postgres-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        # No storageClassName: the default StorageClass of GKE is used.
+        resources:
+          requests:
+            storage: 1Gi

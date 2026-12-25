@@ -182,3 +182,14 @@ docker exec k3d-k3s-default-agent-0 ls -l /tmp/kube-project
 ```
 
 After 10 minutes, reload the page. A new image is downloaded and shown, and the time of `image.jpg` changes.
+
+## Google Kubernetes Engine with Kustomize (exercise 3.5)
+
+The whole project (this frontend, `todo_backend`, its PostgreSQL and `todo_cronjob`) is also deployed to GKE with Kustomize, from the [project](../project) directory:
+
+```bash
+kubectl kustomize project
+kubectl apply -k project
+```
+
+The step-by-step instructions are in [../project/README.md](../project/README.md). The code is the same; the GKE images are `ingadivra/the-project:3.5`, `ingadivra/todo-backend:3.5` and `ingadivra/todo-cronjob:3.5`, built for `linux/amd64` and `linux/arm64`. In GKE the frontend is public through the LoadBalancer Service `the-project-svc`, and its image cache is on a Persistent Disk instead of the local k3d volume. The k3d manifests above are not changed.
