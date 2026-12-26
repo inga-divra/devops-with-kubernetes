@@ -41,6 +41,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [3.4.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.4) — Rewritten routing
 - [3.5.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.5) — The project, step 14
 - [3.6.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.6) — The project, step 15
+- [3.7.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.7) — The project, step 16
 
 ## Namespaces
 
@@ -59,4 +60,4 @@ kubectl apply -f namespaces/project.yaml
 
 From exercise 3.1, some applications also run in Google Kubernetes Engine (GKE). Ping-pong uses the same `exercises` namespace there, with its own manifests in [ping_pong/manifests-gke](ping_pong/manifests-gke). In exercise 3.2, Log output and Ping-pong share one GKE Ingress, see [log_output/manifests-gke](log_output/manifests-gke). In exercise 3.3, the Ingress is replaced with the Gateway API, see [log_output/manifests-gke-gateway](log_output/manifests-gke-gateway). In exercise 3.4, the HTTPRoute rewrites `/pingpong` to `/` for Ping-pong, see [log_output/manifests-gke-rewrite](log_output/manifests-gke-rewrite).
 
-From exercise 3.5, the project is also deployed to GKE with Kustomize (`kubectl apply -k project`), in the namespace `project`, see [project](project). From exercise 3.6, the GitHub Actions workflow [.github/workflows/project.yaml](.github/workflows/project.yaml) builds and deploys it automatically on every push to `main`.
+From exercise 3.5, the project is also deployed to GKE with Kustomize (`kubectl apply -k project`), in the namespace `project`, see [project](project). From exercise 3.6, the GitHub Actions workflow [.github/workflows/project.yaml](.github/workflows/project.yaml) builds and deploys it automatically on every push to `main`. From exercise 3.7, every other branch is deployed the same way to its own namespace with the name of the branch, while `main` stays in `project`.

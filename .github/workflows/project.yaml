@@ -1,21 +1,26 @@
-# Exercise 3.6: automatic deployment of the project to GKE.
+# Exercises 3.6 and 3.7: automatic deployment of the project to GKE, with a
+# separate environment for each branch.
 #
-# On every push to main that changes the project, this workflow
+# On every push to a branch that changes the project, this workflow
 #   1. logs in to Google Cloud with Workload Identity Federation (no JSON key),
 #   2. builds the three project images and pushes them to Artifact Registry,
-#      tagged with the commit SHA,
-#   3. sets these images in project/kustomization.yaml (only in the runner,
-#      nothing is committed) and applies the result to the namespace project.
+#      tagged with the branch name and the commit SHA,
+#   3. deploys them with Kustomize to the namespace of the branch:
+#        main          -> namespace project (the same as in exercise 3.6)
+#        other branch  -> namespace with the name of the branch
+#      For a new branch it first creates the namespace, a RoleBinding for
+#      itself and a PostgreSQL Secret with a random password.
 #
-# PostgreSQL (postgres:17), its Secret and both PersistentVolumeClaims are not
-# rebuilt or recreated: kubectl apply only updates what changed.
-# Setup: project/README.md, section "Automatic deployment (exercise 3.6)".
+# In the namespace project nothing changes but the images: PostgreSQL, its
+# Secret and both PersistentVolumeClaims are kept.
+# Setup: project/README.md, sections "Automatic deployment (exercise 3.6)" and
+# "Separate environment for each branch (exercise 3.7)".
 name: Deploy the project to GKE
 
 on:
   push:
     branches:
-      - main
+      - '**'
     paths:
       - 'the_project/**'
       - 'todo_backend/**'
@@ -23,7 +28,7 @@ on:
       - 'project/**'
       - '.github/workflows/project.yaml'
       - '!**/*.md'
-  # Run by hand from the Actions tab
+  # Run by hand from the Actions tab, for any branch
   workflow_dispatch:
 
 # id-token: write lets the job get a GitHub OIDC token for Google Cloud
@@ -31,9 +36,10 @@ permissions:
   contents: read
   id-token: write
 
-# Two deployments never run at the same time; a new one waits for the old one
+# Two deployments of the same branch never run at the same time; a new one
+# waits for the old one. Different branches do not wait for each other.
 concurrency:
-  group: deploy-project
+  group: deploy-project-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -41,18 +47,41 @@ env:
   GKE_ZONE: europe-north1-b
   REGISTRY: europe-north1-docker.pkg.dev
   REPOSITORY: dwk-project
-  NAMESPACE: project
-  TAG: ${{ github.sha }}
+  # main -> project, any other branch -> its own name
+  NAMESPACE: ${{ github.ref_name == 'main' && 'project' || github.ref_name }}
+  # For example main-<sha> or my-branch-<sha>: every image tag is used once
+  TAG: ${{ github.ref_name }}-${{ github.sha }}
+
+defaults:
+  run:
+    # bash -eo pipefail: a failing kustomize build also fails the step
+    shell: bash
 
 jobs:
   build-publish-deploy:
     name: Build, publish and deploy
+    # Branches only (a run started by hand for a tag is skipped)
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
     # The secrets GKE_PROJECT, SERVICE_ACCOUNT and WORKLOAD_IDENTITY_PROVIDER
-    # are environment secrets of this GitHub environment (only branch main)
+    # are environment secrets of this GitHub environment
     environment: GKE_PROJECT
 
     steps:
+      # The exercise may assume valid names, but a clear error is better than
+      # a half-made environment. A branch called project would overwrite main.
+      - name: Check the namespace name
+        run: |
+          echo "Branch $GITHUB_REF_NAME -> namespace $NAMESPACE, image tag $TAG"
+          if [[ ! "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ || ${#NAMESPACE} -gt 63 ]]; then
+            echo "::error::'$NAMESPACE' is not a valid namespace name"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" != main && "$NAMESPACE" == project ]]; then
+            echo "::error::the namespace project belongs to the branch main"
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -97,12 +126,50 @@ jobs:
           docker push "$BACKEND_IMAGE"
           docker push "$CRONJOB_IMAGE"
 
+      # Only for branches other than main; the namespace project, its Secret
+      # and its RoleBinding were made by hand and are not touched.
+      # Each part is created only if it is missing, so later pushes to the
+      # same branch keep the namespace, the password and the data.
+      - name: Prepare the namespace of the branch
+        if: github.ref_name != 'main'
+        env:
+          DEPLOYER: ${{ secrets.SERVICE_ACCOUNT }}
+        run: |
+          if ! kubectl get namespace "$NAMESPACE" > /dev/null 2>&1; then
+            kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml \
+              | kubectl label --local -f - dwk-environment=branch -o yaml \
+              | kubectl create -f -
+          fi
+
+          # edit in this namespace only, for the service account itself
+          if ! kubectl get rolebinding github-project-deployer -n "$NAMESPACE" > /dev/null 2>&1; then
+            kubectl create rolebinding github-project-deployer -n "$NAMESPACE" \
+              --clusterrole=edit --user="$DEPLOYER"
+          fi
+          for _ in $(seq 1 30); do
+            kubectl auth can-i create deployments -n "$NAMESPACE" --quiet && break
+            sleep 2
+          done
+
+          # A random password for the PostgreSQL of this branch. It is masked
+          # in the log, never printed and exists only in this Secret.
+          if ! kubectl get secret todo-postgres-secret -n "$NAMESPACE" > /dev/null 2>&1; then
+            POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$POSTGRES_PASSWORD"
+            kubectl create secret generic todo-postgres-secret -n "$NAMESPACE" \
+              --from-literal=POSTGRES_DB=todos \
+              --from-literal=POSTGRES_USER=todo \
+              --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD"
+          fi
+
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v2
 
+      # Changes kustomization.yaml only in the runner, nothing is committed
       - name: Deploy
         working-directory: project
         run: |
+          kustomize edit set namespace "$NAMESPACE"
           kustomize edit set image \
             "ingadivra/the-project=$FRONTEND_IMAGE" \
             "ingadivra/todo-backend=$BACKEND_IMAGE" \
@@ -115,3 +182,16 @@ jobs:
           kubectl rollout status deployment/the-project -n "$NAMESPACE" --timeout=300s
           kubectl get deployment,cronjob -n "$NAMESPACE" -o wide
           kubectl get pods,svc,pvc -n "$NAMESPACE"
+
+      # A new LoadBalancer gets its IP address in about a minute
+      - name: Show the address
+        run: |
+          IP=""
+          for _ in $(seq 1 36); do
+            IP=$(kubectl get service the-project-svc -n "$NAMESPACE" \
+              -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+            [[ -n "$IP" ]] && break
+            sleep 5
+          done
+          echo "Branch $GITHUB_REF_NAME, namespace $NAMESPACE: http://${IP:-pending}/" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
