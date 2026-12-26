@@ -43,6 +43,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [3.6.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.6) — The project, step 15
 - [3.7.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.7) — The project, step 16
 - [3.8.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.8) — The project, step 17
+- [3.9.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.9) — DBaaS vs DIY
 
 ## Namespaces
 

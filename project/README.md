@@ -715,3 +715,66 @@ The `delete` workflow runs only if it is on `main`, so push it before deleting a
 
 5. Run it again: open the same run and click **Re-run all jobs**. It is green and says `Namespace test-branch does not exist. Nothing to delete.`
 6. In GitHub Desktop (on `main`): **Branch → Delete** `test-branch`, to delete the local copy too. Deleting a local branch does not start anything; only deleting the branch on GitHub does.
+
+## Exercise 3.9 — DBaaS vs DIY
+
+The Todo backend needs PostgreSQL. There are two common ways to run it next to a GKE cluster:
+
+- **DBaaS:** Google Cloud SQL for PostgreSQL, a database managed by Google outside the cluster.
+- **DIY (do it yourself):** what this project uses now. A `postgres:17` StatefulSet in the cluster ([manifests/todo-postgres.yaml](manifests/todo-postgres.yaml)) whose data lives on a PersistentVolumeClaim, for which GKE creates a Persistent Disk (StorageClass `standard-rwo`).
+
+### Comparison
+
+| | Cloud SQL (DBaaS) | StatefulSet + PVC (DIY) |
+| --- | --- | --- |
+| **Initial work** | Enable the Cloud SQL Admin API, create an instance (choose edition, machine size, region, storage), create the database and user, and connect the cluster to it: the Cloud SQL Auth Proxy as a sidecar with Workload Identity, or a private IP with VPC peering. The manifests change: no StatefulSet, the backend connects to the proxy or the private IP. | Write a StatefulSet, a headless Service and a Secret, and use a `volumeClaimTemplate`. Already done for this project, and the same manifests also run in the local k3d cluster. |
+| **Cost to start** | A separate billed resource from the first hour: the instance (vCPU and memory, or a small shared-core tier), its storage, backup storage and network. High availability and replicas cost extra (an HA instance is billed for the standby as well). | No new service. A 1 GiB Persistent Disk plus a share of the nodes that already run the cluster. |
+| **Running cost** | Pay for the instance even when it is idle (it can be stopped by hand). Easy to predict, but always on top of the cluster. | Cheap in money while it fits on the existing nodes, but it takes node CPU and memory (with two `e2-small` nodes that matters) and, above all, **people's time** for everything in the maintenance row. DIY is not automatically cheaper once the operating work and the GKE nodes it needs are counted. |
+| **Maintenance** | Google patches the operating system and PostgreSQL minor versions in a maintenance window you choose (a short restart). Major version upgrades are started by you, but are a supported in-place operation. Encryption at rest, TLS, IAM database login and audit logs are built in. Metrics, logs and Query Insights are in Cloud Monitoring without setup. | Everything is ours: choosing image versions (`postgres:17` floats to the newest 17.x on the next image pull), testing them, planning a major upgrade (`pg_upgrade` or dump and restore, because PostgreSQL data directories are not compatible across major versions), PostgreSQL configuration and tuning, password rotation, network policies, and monitoring (for example `postgres_exporter` and Prometheus). |
+| **Backups** | Automated daily backups with a configurable retention, on-demand backups, and optional point-in-time recovery (PITR) from write-ahead logs. Switched on with a setting, stored by Google outside the instance. | None by default. A PVC keeps the data when the pod restarts or moves, but **persistence is not a backup** (see below). Backups must be built: `pg_dump` CronJob, WAL archiving, or disk snapshots. |
+| **Restore** | From the console or one `gcloud` command: restore a backup to an instance, or clone a new instance to a point in time. Still needs a plan: restoring overwrites the target instance, and it has to be checked what happens to the backups when the instance itself is deleted. | Manual and needs practice: create a new volume from a snapshot or an empty database, run `psql` / `pg_restore`, or replay WAL with the backup tool, then point the app at it. |
+| **Availability** | Optional regional HA: a standby in another zone with automatic failover. Read replicas and cross-region replicas with a few settings. | One pod on one zonal disk. If its node fails, Kubernetes starts the pod on another node in the same zone after a few minutes; a zone outage stops the database. Replication and failover need an operator (for example CloudNativePG) and the knowledge to run it. |
+| **Scaling** | Change the machine type (restart), automatic storage increase, read replicas. | Bounded by the nodes; storage can be expanded through the PVC. Bigger or more nodes cost money too. |
+| **Control** | Limited: no real superuser, only supported extensions and configuration flags, versions as Google offers them. | Full control of the version, configuration, extensions and the data files. |
+| **Lock-in and portability** | The data is standard PostgreSQL (`pg_dump` works), but the proxy, IAM login, backups, HA and monitoring are Google Cloud specific. Moving away means rebuilding those. | Portable: the same manifests run in k3d, GKE or any Kubernetes cluster. Disk snapshots are still provider specific. |
+
+### Pros and cons in short
+
+**Cloud SQL (DBaaS)**
+
+- Pros: little setup and little operating work; backups, PITR, patches, encryption and monitoring are ready to use; HA and replicas are settings, not projects; Google is responsible for the database server.
+- Cons: a separate monthly cost that grows with HA, replicas and backups; less control over PostgreSQL; extra connection setup from Kubernetes (proxy or private networking); tied to Google Cloud; the database lives outside the cluster, so it is not created or deleted together with the rest of the environment.
+
+**StatefulSet + PVC (DIY)**
+
+- Pros: no extra service to pay for; already working; one set of manifests for every environment (k3d, GKE, every branch namespace of exercise 3.7); full control; no vendor lock-in for the database itself.
+- Cons: we are the database administrators: upgrades, security, monitoring and tuning are our job; no backups until we build them; restores are manual; one replica in one zone; it uses the limited node capacity.
+
+### Persistence is not backup
+
+The PersistentVolumeClaim protects the data from pod restarts and rescheduling: the todos survived deleting the pods in exercise 3.5. It does not protect from:
+
+- deleting the PVC or its namespace: the StorageClass `standard-rwo` has `reclaimPolicy: Delete`, so the Google Cloud disk is deleted too. Exercise 3.8 does exactly this, on purpose, for branch namespaces;
+- a wrong `DELETE` or `DROP TABLE`, a broken migration or an application bug, which is written to the disk at once;
+- losing the zone or the cluster.
+
+A backup must be a separate copy, kept outside the thing it protects.
+
+### Backup methods
+
+| Method | Cloud SQL | DIY | Ease of use |
+| --- | --- | --- | --- |
+| Daily full backups | Automated, a setting | `pg_dump` in a Kubernetes CronJob, uploading to a Cloud Storage bucket (with a service account, retention and maybe encryption to set up) | Cloud SQL: easiest. DIY: simple to write, but monitoring that it really runs is our job |
+| On-demand backup | One command or button | Start the CronJob by hand (`kubectl create job --from=cronjob/...`) | Both easy |
+| Point-in-time recovery | A setting, uses write-ahead logs | WAL archiving with pgBackRest, WAL-G or an operator such as CloudNativePG, to Cloud Storage | Cloud SQL: easy. DIY: the hardest part to build and to run correctly |
+| Disk snapshots | Not needed (the backups are managed) | Kubernetes `VolumeSnapshot` with the GKE Persistent Disk CSI driver, or scheduled Persistent Disk snapshots in Google Cloud | Easy to take, but a snapshot of a running database is only crash-consistent; restoring means a new PVC from the snapshot |
+
+With both options, **a backup is only as good as the last restore test**. A backup that was never restored may be empty, incomplete or unreadable. Restoring into a separate instance or namespace from time to time, and checking the data, is part of the backup work. Cloud SQL makes this cheap (clone or restore to a new instance). In DIY it is manual work that has to be written down and practised.
+
+### Conclusion
+
+**Cloud SQL makes sense** when the data is valuable and losing it or a long outage is not acceptable, when there is no time or knowledge to be a database administrator, and when HA, point-in-time recovery, encryption and audit logs are needed. The higher bill buys back a lot of operating work and risk.
+
+**DIY with a PVC makes sense** when cost must stay low, when the same setup has to run everywhere (local k3d, GKE, every branch environment), when full control over PostgreSQL is needed, or when the team already knows how to run databases on Kubernetes (often with an operator).
+
+**For this course project, DIY with a PVC is a reasonable choice.** It already works and survives pod restarts, it costs only a small disk on nodes that run anyway, the same manifests work in k3d and GKE, and each branch environment gets its own throwaway database without creating and paying for one Cloud SQL instance per branch. The data is test data, so losing it is not a disaster. If the todos became important, the first step would be a `pg_dump` CronJob to Cloud Storage and a tested restore; if availability or point-in-time recovery started to matter, moving the `main` environment to Cloud SQL would be the simpler path than building replication ourselves.
