@@ -1,0 +1,115 @@
+# Exercise 3.8: deleting a branch deletes its environment.
+#
+# The deployment workflow (project.yaml) deploys every branch other than main
+# to a namespace with the name of the branch. When such a branch is deleted on
+# GitHub, this workflow deletes that namespace. Kubernetes then deletes
+# everything in it: the Deployments, PostgreSQL, the Secret, the RoleBinding,
+# the LoadBalancer (and its public IP) and the PersistentVolumeClaims (and
+# their Google Cloud disks).
+#
+# GitHub runs a delete workflow from the default branch (main), so this file
+# must be on main. github.ref is then refs/heads/main; the deleted branch is
+# github.event.ref. Because the run is on main, the Workload Identity provider
+# and the environment GKE_PROJECT accept it without any change.
+#
+# Never deleted: project (the environment of main), main, default and system
+# namespaces. The cluster setup (project/cluster-setup/github-deployer-branches.yaml)
+# also enforces this, and allows deleting only namespaces labelled
+# dwk-environment=branch.
+# Setup: project/README.md, section "Deleting a branch deletes its environment
+# (exercise 3.8)".
+name: Delete the environment of a branch
+
+on:
+  delete:
+
+permissions:
+  contents: read
+  id-token: write
+
+# The same group as the deployment of this branch: if a deployment of the
+# branch is still running, the deletion waits for it.
+concurrency:
+  group: deploy-project-${{ github.event.ref }}
+  cancel-in-progress: false
+
+env:
+  GKE_CLUSTER: dwk-cluster
+  GKE_ZONE: europe-north1-b
+  # The name of the deleted branch (not github.ref, which is main here)
+  BRANCH: ${{ github.event.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  delete-environment:
+    name: Delete the namespace of the branch
+    # Deleted tags do not have environments
+    if: github.event.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    # The secrets GKE_PROJECT, SERVICE_ACCOUNT and WORKLOAD_IDENTITY_PROVIDER
+    environment: GKE_PROJECT
+
+    steps:
+      # A branch that could never have had an environment is skipped (the run
+      # stays green). Protected names are never deleted.
+      - name: Check the namespace name
+        id: check
+        run: |
+          NAMESPACE="$BRANCH"
+          echo "Deleted branch $BRANCH -> namespace $NAMESPACE"
+          if [[ ! "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ || ${#NAMESPACE} -gt 63 ]]; then
+            echo "::notice::'$BRANCH' is not a valid namespace name, so it has no environment. Nothing to delete."
+            exit 0
+          fi
+          case "$NAMESPACE" in
+            main | project | default | kube-* | gke-* | gmp-*)
+              echo "::warning::the namespace '$NAMESPACE' is protected and is never deleted"
+              exit 0
+              ;;
+          esac
+          echo "namespace=$NAMESPACE" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        if: steps.check.outputs.namespace != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.SERVICE_ACCOUNT }}
+
+      - name: Get GKE credentials
+        if: steps.check.outputs.namespace != ''
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.GKE_CLUSTER }}
+          location: ${{ env.GKE_ZONE }}
+          project_id: ${{ secrets.GKE_PROJECT }}
+
+      # Can be run again: a namespace that is already gone is not an error.
+      # A namespace that exists but was not made for a branch is an error and
+      # is not deleted.
+      - name: Delete the namespace
+        if: steps.check.outputs.namespace != ''
+        env:
+          NAMESPACE: ${{ steps.check.outputs.namespace }}
+        run: |
+          if [[ -z "$(kubectl get namespace "$NAMESPACE" --ignore-not-found -o name)" ]]; then
+            echo "Namespace $NAMESPACE does not exist. Nothing to delete." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          LABEL="$(kubectl get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.dwk-environment}')"
+          if [[ "$LABEL" != branch ]]; then
+            echo "::error::namespace $NAMESPACE has no label dwk-environment=branch, so it was not made by the deployment workflow. Not deleting it."
+            exit 1
+          fi
+
+          echo "Deleting namespace $NAMESPACE with:"
+          kubectl get deployment,statefulset,cronjob,service,pvc -n "$NAMESPACE"
+
+          # Waits until Kubernetes has deleted everything in it, including the
+          # LoadBalancer and the PersistentVolumeClaims
+          kubectl delete namespace "$NAMESPACE" --ignore-not-found --wait=true --timeout=10m
+          echo "Branch $BRANCH deleted: namespace $NAMESPACE deleted." | tee -a "$GITHUB_STEP_SUMMARY"

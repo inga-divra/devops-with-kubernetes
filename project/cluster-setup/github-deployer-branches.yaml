@@ -1,5 +1,6 @@
-# Exercise 3.7: what the GitHub Actions service account may do outside the
-# namespace project, so that every branch gets its own namespace.
+# Exercises 3.7 and 3.8: what the GitHub Actions service account may do outside
+# the namespace project, so that every branch gets its own namespace (3.7) and
+# deleting the branch deletes it again (3.8).
 #
 # Applied once, by hand, by the cluster owner (not by the workflow and not by
 # Kustomize):
@@ -9,13 +10,15 @@
 #     --clusterrole=github-project-deployer-branches --user="$SA_EMAIL"
 #
 # The service account gets no cluster-admin and no cluster-wide edit. It may only
-#   - read and create namespaces (not change or delete them),
+#   - read, create and delete namespaces (not change them),
 #   - read and create RoleBindings to the ClusterRole edit.
-# The two ValidatingAdmissionPolicies below make sure it can do that only in
-# namespaces it created itself for a branch (label dwk-environment=branch),
-# and only for itself. So it can never give itself rights in kube-system,
-# default or any other namespace.
-# See project/README.md, section "Separate environment for each branch".
+# The ValidatingAdmissionPolicies below make sure it can do that only with
+# namespaces made for a branch (label dwk-environment=branch), and bind edit
+# only for itself. It can never give itself rights in kube-system, default or
+# any other namespace, and it can never delete project, default or a system
+# namespace, even if one of them gets the label by mistake.
+# See project/README.md, sections "Separate environment for each branch" and
+# "Deleting a branch deletes its environment".
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -23,7 +26,8 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "create"]
+    # delete: exercise 3.8, limited by github-project-deployer-namespace-deletes
+    verbs: ["get", "create", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["get", "create"]
@@ -101,4 +105,43 @@ metadata:
   name: github-project-deployer-rolebindings
 spec:
   policyName: github-project-deployer-rolebindings
+  validationActions: [Deny]
+---
+# Exercise 3.8: the service account may delete a namespace only if it has the
+# label dwk-environment=branch, and never project, main, default or a system
+# namespace (kube-*, gke-*, gmp-*), whatever its labels are.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: github-project-deployer-namespace-deletes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: only-the-github-deployer
+      expression: "request.userInfo.username.startsWith('github-project-deployer@')"
+  validations:
+    - expression: >-
+        !(request.name in ['project', 'main', 'default']) &&
+        !request.name.startsWith('kube-') &&
+        !request.name.startsWith('gke-') &&
+        !request.name.startsWith('gmp-')
+      message: "github-project-deployer may never delete the namespaces project, main, default or system namespaces"
+    - expression: >-
+        has(oldObject.metadata.labels) &&
+        'dwk-environment' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['dwk-environment'] == 'branch'
+      message: "github-project-deployer may only delete namespaces labelled dwk-environment=branch"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: github-project-deployer-namespace-deletes
+spec:
+  policyName: github-project-deployer-namespace-deletes
   validationActions: [Deny]

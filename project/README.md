@@ -461,7 +461,7 @@ A branch environment has all parts of the project: the frontend with its own Loa
 | Service account `github-project-deployer` | ClusterRole `edit` (RoleBinding made by the workflow) | each branch namespace only | deploy the project there |
 | GitHub Actions of `inga-divra/devops-with-kubernetes` on any branch (`refs/heads/*`) | Workload Identity provider condition | the provider `github-provider` | log in from every branch, not only from `main` |
 
-The service account does not get `cluster-admin` and does not get `edit` in all namespaces. It cannot change or delete namespaces. Two ValidatingAdmissionPolicies in [cluster-setup/github-deployer-branches.yaml](cluster-setup/github-deployer-branches.yaml) close the remaining gaps: a namespace created by the service account must have the label `dwk-environment=branch`, and a RoleBinding created by the service account must be in such a namespace, must point to `edit` and must name only the service account itself. So it can never give itself rights in `kube-system`, `default` or any namespace it did not create for a branch.
+The service account does not get `cluster-admin` and does not get `edit` in all namespaces. It cannot change namespaces (from exercise 3.8 it can delete only branch namespaces, see below). Two ValidatingAdmissionPolicies in [cluster-setup/github-deployer-branches.yaml](cluster-setup/github-deployer-branches.yaml) close the remaining gaps: a namespace created by the service account must have the label `dwk-environment=branch`, and a RoleBinding created by the service account must be in such a namespace, must point to `edit` and must name only the service account itself. So it can never give itself rights in `kube-system`, `default` or any namespace it did not create for a branch.
 
 Do steps 1–3 before the first push of a branch other than `main`. A push to `main` works without them.
 
@@ -493,7 +493,7 @@ Check the RBAC rights of the service account:
 
 ```bash
 kubectl --context "$GKE_CTX" auth can-i create namespaces --as="$SA_EMAIL"               # yes
-kubectl --context "$GKE_CTX" auth can-i delete namespaces --as="$SA_EMAIL"               # no
+kubectl --context "$GKE_CTX" auth can-i delete namespaces --as="$SA_EMAIL"               # no (yes after exercise 3.8)
 kubectl --context "$GKE_CTX" auth can-i patch namespaces --as="$SA_EMAIL"                # no
 kubectl --context "$GKE_CTX" auth can-i bind clusterroles/edit --as="$SA_EMAIL"          # yes
 kubectl --context "$GKE_CTX" auth can-i bind clusterroles/cluster-admin --as="$SA_EMAIL" # no
@@ -600,7 +600,7 @@ gcloud compute disks list                                   # the node disks and
 
 Never delete the namespace `project`: it holds the data of `main`.
 
-Then delete the branch: on GitHub **Code → branches → test-branch → Delete**, and in GitHub Desktop (on `main`) **Branch → Delete** `test-branch`. Deleting the branch does not delete the namespace by itself, so delete the namespace first; a new push to the branch would create the environment again.
+Then delete the branch: on GitHub **Code → branches → test-branch → Delete**, and in GitHub Desktop (on `main`) **Branch → Delete** `test-branch`. In exercise 3.7 deleting the branch does not delete the namespace by itself, so delete the namespace first; a new push to the branch would create the environment again. From exercise 3.8, deleting the branch on GitHub deletes the namespace automatically, see the next section.
 
 The images of the branch stay in Artifact Registry. They use very little storage; to delete them:
 
@@ -610,3 +610,107 @@ gcloud artifacts docker images delete "europe-north1-docker.pkg.dev/$PROJECT_ID/
 ```
 
 (the same for `todo-backend` and `todo-cronjob`).
+
+## Deleting a branch deletes its environment (exercise 3.8)
+
+A second workflow, [../.github/workflows/project-delete.yaml](../.github/workflows/project-delete.yaml), runs on the GitHub `delete` event. When a branch is deleted on GitHub, it deletes the namespace of that branch. Kubernetes then deletes everything in the namespace: the Deployments, the StatefulSet `todo-postgres`, the CronJob, the Secret, the RoleBinding, the LoadBalancer Service with its public IP, and the PersistentVolumeClaims with their Google Cloud disks.
+
+How it works:
+
+- GitHub runs a `delete` workflow from the default branch, so the file must be on `main`. In this run `github.ref` is `refs/heads/main`; the name of the deleted branch is `github.event.ref`. Deleted tags are ignored (`github.event.ref_type == 'branch'`).
+- Because the run is on `main`, the Workload Identity provider (`refs/heads/...`) and the environment `GKE_PROJECT` (branch rule `main`) accept it. Nothing changes in Google Cloud or GitHub.
+- It uses the same `concurrency` group as the deployment of that branch, so a deployment that is still running finishes first and the namespace is deleted after it.
+- It can run again safely: if the namespace does not exist, the run is green and says `Nothing to delete`.
+
+| Deleted branch | What happens |
+| --- | --- |
+| `test-branch` (namespace with the label `dwk-environment=branch`) | the namespace `test-branch` is deleted |
+| a branch whose namespace does not exist | nothing, green run |
+| `main`, `project`, `default`, `kube-*`, `gke-*`, `gmp-*` | never deleted, the run is skipped with a warning |
+| a name that is not a valid namespace name | nothing (it could not have an environment) |
+| a branch whose namespace exists without the label | not deleted, the run fails with an error |
+
+The namespace `project`, the environment of `main`, is protected three times: the workflow skips the name, Kubernetes RBAC alone would allow the delete but the admission policy rejects the name `project` (and `main`, `default`, `kube-*`, `gke-*`, `gmp-*`) whatever its labels are, and the policy also requires the label `dwk-environment=branch`, which `project` does not have.
+
+### Permissions changed in exercise 3.8
+
+| Who | Change | Limited by |
+| --- | --- | --- |
+| Service account `github-project-deployer` | ClusterRole `github-project-deployer-branches`: namespaces `get`, `create` and now `delete` | ValidatingAdmissionPolicy `github-project-deployer-namespace-deletes`: only namespaces labelled `dwk-environment=branch`, never `project`, `main`, `default`, `kube-*`, `gke-*`, `gmp-*` |
+
+The service account still cannot change namespaces (`patch`, `update`) or labels, and cannot delete all namespaces at once (`deletecollection`). The two policies of exercise 3.7 are not changed.
+
+### 1. Kubernetes: update the cluster setup (once per cluster, by the cluster owner)
+
+Apply the updated file. Only the ClusterRole changes and the new policy with its binding are created; the rest stays `unchanged`:
+
+```bash
+GKE_CTX=$(kubectl config get-contexts -o name | grep '^gke_.*_europe-north1-b_dwk-cluster$')
+PROJECT_ID=$(gcloud config get-value project)
+SA_EMAIL="github-project-deployer@$PROJECT_ID.iam.gserviceaccount.com"
+
+kubectl --context "$GKE_CTX" apply --dry-run=server -f project/cluster-setup/github-deployer-branches.yaml
+kubectl --context "$GKE_CTX" apply -f project/cluster-setup/github-deployer-branches.yaml
+```
+
+Check that the policy has no type errors (an empty value after the name is good) and the new right:
+
+```bash
+kubectl --context "$GKE_CTX" get validatingadmissionpolicy github-project-deployer-namespace-deletes \
+  -o jsonpath='{.metadata.name}: {.status.typeChecking}{"\n"}'
+kubectl --context "$GKE_CTX" auth can-i delete namespaces --as="$SA_EMAIL"            # yes
+kubectl --context "$GKE_CTX" auth can-i deletecollection namespaces --as="$SA_EMAIL"  # no
+kubectl --context "$GKE_CTX" auth can-i patch namespaces --as="$SA_EMAIL"             # no
+```
+
+Check the policy with server dry runs (nothing is deleted):
+
+```bash
+# Denied: project, default and kube-system
+kubectl --context "$GKE_CTX" delete namespace project --as="$SA_EMAIL" --dry-run=server
+kubectl --context "$GKE_CTX" delete namespace default --as="$SA_EMAIL" --dry-run=server
+kubectl --context "$GKE_CTX" delete namespace kube-system --as="$SA_EMAIL" --dry-run=server
+```
+
+Each ends with `denied request: ValidatingAdmissionPolicy 'github-project-deployer-namespace-deletes'` and the message of the policy.
+
+Allowed: an empty test namespace with the label. Create it as the owner, try the delete as the service account with a dry run, then delete it as the owner:
+
+```bash
+kubectl create namespace vap-delete-test --dry-run=client -o yaml \
+  | kubectl label --local -f - dwk-environment=branch -o yaml \
+  | kubectl --context "$GKE_CTX" create -f -
+kubectl --context "$GKE_CTX" delete namespace vap-delete-test --as="$SA_EMAIL" --dry-run=server
+#   namespace "vap-delete-test" deleted (server dry run)
+kubectl --context "$GKE_CTX" delete namespace vap-delete-test
+```
+
+### 2. Push to main
+
+The `delete` workflow runs only if it is on `main`, so push it before deleting any branch. The push also starts the deployment workflow for `main` (the file in `project/cluster-setup` changed): it deploys to `project` as before, with the images `main-COMMIT_SHA`, and keeps the data.
+
+### 3. Test
+
+1. Create the environment of `test-branch` again: **Actions → Deploy the project to GKE → Run workflow → Branch: test-branch → Run workflow**. When the run is green:
+
+   ```bash
+   kubectl --context "$GKE_CTX" get namespace test-branch --show-labels
+   kubectl --context "$GKE_CTX" get pods,svc,pvc -n test-branch
+   ```
+
+2. Delete the branch on GitHub: **Code → branches → test-branch → Delete** (the trash icon).
+3. **Actions → Delete the environment of a branch**: a new run for the deleted branch must be green. The step **Delete the namespace** lists what is deleted and ends with `Branch test-branch deleted: namespace test-branch deleted.`
+4. Check that the environment is gone and `main` is not touched:
+
+   ```bash
+   kubectl --context "$GKE_CTX" get namespace test-branch        # NotFound
+   kubectl --context "$GKE_CTX" get pv                           # only the two volumes of project
+   kubectl --context "$GKE_CTX" get pods,pvc -n project          # running, the same volumes
+   gcloud compute forwarding-rules list                          # only the one of project
+   gcloud compute disks list                                     # the node disks and the two of project
+   ```
+
+   A Google Cloud disk can take a minute longer to disappear than its PersistentVolume.
+
+5. Run it again: open the same run and click **Re-run all jobs**. It is green and says `Namespace test-branch does not exist. Nothing to delete.`
+6. In GitHub Desktop (on `main`): **Branch → Delete** `test-branch`, to delete the local copy too. Deleting a local branch does not start anything; only deleting the branch on GitHub does.
