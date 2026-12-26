@@ -899,3 +899,103 @@ To really restore `main` from a backup (this replaces the current todos), use th
 ### When the cluster is deleted
 
 The bucket and its backups are not part of the cluster and stay. A new cluster needs Workload Identity again (step 1, the first two commands) and gets the ServiceAccount and the CronJob from the deployment workflow. The IAM binding names the namespace and the ServiceAccount, not the cluster, so it keeps working. To delete the backups at the end of the course: `gcloud storage rm --recursive "gs://$PROJECT_ID-todo-backups"`.
+
+## Resource requests and limits (exercise 3.11)
+
+Every container of the project now has CPU and memory `requests` and `limits`. They are in the manifests in [manifests](manifests), so they are the same in `project` and in every branch namespace. The k3d manifests of the earlier exercises are not changed.
+
+- **Request:** what the scheduler reserves for the container on a node. A pod is only started on a node that still has this much unreserved.
+- **Limit:** the most the container may use. Above the CPU limit it is slowed down (throttled); above the memory limit it is killed (`OOMKilled`) and restarted.
+
+### Measured usage
+
+`kubectl top pods -n project --containers` before the change (idle, a few todos):
+
+| Container | CPU | Memory |
+| --- | --- | --- |
+| `the-project` | 1m | 18Mi |
+| `todo-backend` | 1m | 13Mi |
+| `postgres` | 12m | 40Mi |
+
+`kubectl top nodes` and `kubectl describe nodes` (two `e2-small` nodes, about 940m CPU and 1360Mi memory allocatable each). The requests here are almost all GKE system pods, because the project had no requests yet:
+
+| Node | Used CPU / memory | Requested CPU | Requested memory | Memory still free for requests |
+| --- | --- | --- | --- | --- |
+| 1 | 14% / 83% | 702m (74%) | 92% | about 110Mi |
+| 2 | 12% / 79% | 568m (60%) | 84% | about 215Mi |
+
+CPU is not a problem. Memory is: requests can only use the roughly 325Mi left, and no more than about 110Mi or 215Mi on one node.
+
+### Chosen values
+
+| Workload | Container | Request CPU / memory | Limit CPU / memory |
+| --- | --- | --- | --- |
+| Deployment `the-project` | `the-project` | 10m / 32Mi | 250m / 128Mi |
+| Deployment `todo-backend` | `todo-backend` | 10m / 32Mi | 250m / 128Mi |
+| StatefulSet `todo-postgres` | `postgres` | 25m / 64Mi | 500m / 256Mi |
+| CronJob `todo-cronjob` (hourly) | `todo-cronjob` | 10m / 32Mi | 200m / 128Mi |
+| CronJob `todo-backup` (daily) | `pg-dump` (init) | 10m / 32Mi | 500m / 128Mi |
+| CronJob `todo-backup` (daily) | `upload` | 10m / 16Mi | 200m / 64Mi |
+
+Why these values:
+
+- **Requests a little above the idle use**, rounded up: the Node.js apps use 13–18Mi and get 32Mi, PostgreSQL uses 40Mi and gets 64Mi. Higher requests would not fit on the nodes. The three always running pods together request **45m CPU and 128Mi memory**.
+- **Memory limits 3–8 times the idle use**, for peaks: Node.js grows while handling requests and garbage collects late, and PostgreSQL uses `shared_buffers` (128MB by default) plus memory for each connection, for example the backup's `pg_dump`. A memory limit that is too tight would kill the database, which is worse than a slow one, so PostgreSQL gets the largest limit (256Mi).
+- **CPU limits generous** (200m–500m): CPU is plentiful, and a throttled Node.js or PostgreSQL only gets slow (startup, `pg_dump`), never killed. The limits only stop one container from taking a whole node.
+- **CronJob pods** run for seconds and get small requests. The init container `pg-dump` and the container `upload` run one after the other, so the backup pod reserves the larger of the two, 32Mi.
+
+### Scheduling, honestly
+
+The measurements say the pods should fit, but they do not guarantee it:
+
+- The values must fit on **one** node per pod. With about 110Mi and 215Mi free, PostgreSQL (64Mi) fits on either node.
+- **Updates need extra room for a moment.** `todo-backend` uses `RollingUpdate`, so its new pod (32Mi) starts before the old one stops. `the-project` (`Recreate`) and `todo-postgres` (StatefulSet, one replica) stop the old pod first, so their data disks are never used by two pods.
+- **CronJobs overlap at 02:00 UTC**: `todo-cronjob` runs every hour at minute 0 and `todo-backup` at 02:00, together 64Mi for some seconds.
+- **A branch environment** (exercise 3.7) requests another 128Mi. Main, its jobs and one branch come close to the free memory, so a second branch, or GKE system pods growing, may leave pods `Pending`. Then delete the branch, or give the cluster more room (cluster autoscaling or larger nodes).
+- If memory runs out, Kubernetes evicts pods without requests first. The project pods now have requests, so they are safer than before.
+
+The deployment workflow now also waits for `kubectl rollout status statefulset/todo-postgres`, so a pod stuck in `Pending` makes the run fail instead of passing silently.
+
+### Test after deployment
+
+After the push to `main` and a green **Deploy the project to GKE** run:
+
+```bash
+kubectl --context "$GKE_CTX" get pods -n project -o wide
+kubectl --context "$GKE_CTX" get pods -n project \
+  -o custom-columns='POD:.metadata.name,QOS:.status.qosClass,STATUS:.status.phase'
+kubectl --context "$GKE_CTX" describe nodes | grep -A 8 "Allocated resources"
+kubectl --context "$GKE_CTX" top pods -n project --containers
+kubectl --context "$GKE_CTX" get pvc -n project
+```
+
+- All pods are `Running`, none `Pending`, with QoS class `Burstable` (they have requests and limits) instead of `BestEffort`.
+- The node requests are higher by the project's requests, and below 100%.
+- The PersistentVolumeClaims have the same `VOLUME` names as before.
+- `http://PROJECT_IP/` shows the same todos, and a new todo can be added.
+
+Both CronJobs, started by hand:
+
+```bash
+kubectl --context "$GKE_CTX" create job todo-cronjob-test-311 --from=cronjob/todo-cronjob -n project
+kubectl --context "$GKE_CTX" create job todo-backup-test-311 --from=cronjob/todo-backup -n project
+kubectl --context "$GKE_CTX" wait --for=condition=complete job/todo-cronjob-test-311 job/todo-backup-test-311 -n project --timeout=300s
+kubectl --context "$GKE_CTX" logs job/todo-backup-test-311 -n project -c pg-dump
+kubectl --context "$GKE_CTX" logs job/todo-backup-test-311 -n project -c upload
+gcloud storage ls -l "gs://$PROJECT_ID-todo-backups/project/"
+kubectl --context "$GKE_CTX" delete job todo-cronjob-test-311 todo-backup-test-311 -n project
+```
+
+Both Jobs complete, a new "Read https://en.wikipedia.org/..." todo appears, and a new backup is in the bucket. A container that was killed for memory shows `OOMKilled` in `kubectl describe pod`; then raise its memory limit.
+
+### Rollback
+
+The resource values are only in the manifests, so a normal revert is enough: in GitHub Desktop, **History → the commit of exercise 3.11 → Revert changes in commit**, then push to `main`. The workflow deploys the old manifests again. The PersistentVolumeClaims, the Secret and the backups are not touched by this.
+
+To get the database or the frontend back at once, before the revert has run:
+
+```bash
+kubectl --context "$GKE_CTX" rollout undo statefulset/todo-postgres -n project
+kubectl --context "$GKE_CTX" rollout undo deployment/the-project -n project
+kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project
+```

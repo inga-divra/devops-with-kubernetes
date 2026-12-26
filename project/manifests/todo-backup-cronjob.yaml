@@ -47,6 +47,14 @@ spec:
           initContainers:
             - name: pg-dump
               image: postgres:17
+              # Exercise 3.11. pg_dump of a small database
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 128Mi
               # PGHOST etc. are read by pg_dump; the password comes from the
               # existing Secret and is never printed
               env:
@@ -86,6 +94,14 @@ spec:
           containers:
             - name: upload
               image: curlimages/curl:8.24.0
+              # Exercise 3.11. One curl upload
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  cpu: 200m
+                  memory: 64Mi
               env:
                 # Optional: a bucket name instead of PROJECT_ID-todo-backups
                 - name: BACKUP_BUCKET

@@ -16,6 +16,14 @@ spec:
         - name: todo-backend
           # The tag is set in ../kustomization.yaml
           image: ingadivra/todo-backend
+          # Exercise 3.11. Measured idle: 1m CPU, 13Mi. See ../README.md
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
           env:
             - name: PORT
               value: "3000"

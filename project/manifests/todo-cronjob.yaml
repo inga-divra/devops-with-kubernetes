@@ -21,6 +21,14 @@ spec:
             - name: todo-cronjob
               # The tag is set in ../kustomization.yaml
               image: ingadivra/todo-cronjob
+              # Exercise 3.11. A short Node.js run once an hour
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
               env:
                 - name: RANDOM_ARTICLE_URL
                   value: https://en.wikipedia.org/wiki/Special:Random

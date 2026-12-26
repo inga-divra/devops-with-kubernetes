@@ -33,6 +33,15 @@ spec:
       containers:
         - name: postgres
           image: postgres:17
+          # Exercise 3.11. Measured idle: 12m CPU, 40Mi. The limit leaves room for
+          # shared_buffers (128MB by default) and for pg_dump connections
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
           ports:
             - name: postgres
               containerPort: 5432

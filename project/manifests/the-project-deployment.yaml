@@ -25,6 +25,14 @@ spec:
         - name: the-project
           # The tag is set in ../kustomization.yaml
           image: ingadivra/the-project
+          # Exercise 3.11. Measured idle: 1m CPU, 18Mi. See ../README.md
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
           # TODO_BACKEND_URL, IMAGE_URL and IMAGE_CACHE_MINUTES
           envFrom:
             - configMapRef:

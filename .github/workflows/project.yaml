@@ -185,6 +185,9 @@ jobs:
 
       - name: Wait for the rollout
         run: |
+          # Exercise 3.11: also PostgreSQL, so a pod that cannot be scheduled
+          # with its resource requests (Pending) fails the run
+          kubectl rollout status statefulset/todo-postgres -n "$NAMESPACE" --timeout=300s
           kubectl rollout status deployment/todo-backend -n "$NAMESPACE" --timeout=300s
           kubectl rollout status deployment/the-project -n "$NAMESPACE" --timeout=300s
           kubectl get deployment,cronjob -n "$NAMESPACE" -o wide
