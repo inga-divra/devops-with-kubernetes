@@ -22,6 +22,9 @@ resources:
   - manifests/the-project-deployment.yaml
   - manifests/the-project-service.yaml
   - manifests/todo-cronjob.yaml
+  # Exercise 3.10: daily pg_dump to Google Cloud Storage
+  - manifests/todo-backup-serviceaccount.yaml
+  - manifests/todo-backup-cronjob.yaml
 
 # The image tags are set only here. The manifests name the images without a tag.
 images:

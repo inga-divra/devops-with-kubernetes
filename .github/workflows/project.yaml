@@ -170,6 +170,13 @@ jobs:
         working-directory: project
         run: |
           kustomize edit set namespace "$NAMESPACE"
+          # Exercise 3.10: only main backs up its database to Cloud Storage.
+          # In a branch namespace the backup CronJob exists but is suspended
+          # (its ServiceAccount has no bucket access there anyway).
+          if [[ "$NAMESPACE" != project ]]; then
+            kustomize edit add patch --kind CronJob --name todo-backup \
+              --patch '[{"op": "add", "path": "/spec/suspend", "value": true}]'
+          fi
           kustomize edit set image \
             "ingadivra/the-project=$FRONTEND_IMAGE" \
             "ingadivra/todo-backend=$BACKEND_IMAGE" \

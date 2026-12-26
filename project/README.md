@@ -778,3 +778,124 @@ With both options, **a backup is only as good as the last restore test**. A back
 **DIY with a PVC makes sense** when cost must stay low, when the same setup has to run everywhere (local k3d, GKE, every branch environment), when full control over PostgreSQL is needed, or when the team already knows how to run databases on Kubernetes (often with an operator).
 
 **For this course project, DIY with a PVC is a reasonable choice.** It already works and survives pod restarts, it costs only a small disk on nodes that run anyway, the same manifests work in k3d and GKE, and each branch environment gets its own throwaway database without creating and paying for one Cloud SQL instance per branch. The data is test data, so losing it is not a disaster. If the todos became important, the first step would be a `pg_dump` CronJob to Cloud Storage and a tested restore; if availability or point-in-time recovery started to matter, moving the `main` environment to Cloud SQL would be the simpler path than building replication ourselves.
+
+## Daily database backup to Cloud Storage (exercise 3.10)
+
+The CronJob `todo-backup` ([manifests/todo-backup-cronjob.yaml](manifests/todo-backup-cronjob.yaml)) backs up the todo database once every 24 hours, at 02:00 UTC (`schedule: "0 2 * * *"`, `timeZone: Etc/UTC`), to the Cloud Storage bucket `gs://PROJECT_ID-todo-backups`. It runs as the Kubernetes ServiceAccount `todo-backup` ([manifests/todo-backup-serviceaccount.yaml](manifests/todo-backup-serviceaccount.yaml)). Both are part of the Kustomization, so the deployment workflow creates them. The hourly CronJob `todo-cronjob` is not changed.
+
+Each run is one pod with two steps:
+
+1. **Init container `pg-dump`** (`postgres:17`, the same major version as the server). It reads the database name, user and password from the existing Secret `todo-postgres-secret` as environment variables (never printed) and runs `pg_dump --format=custom` into a shared `emptyDir`. It writes `todos.dump.partial` first and renames it to `todos.dump` only when `pg_dump` succeeded, then checks the file with `pg_restore --list`.
+2. **Container `upload`** (`curlimages/curl`). It starts only if the first step succeeded. It asks the GKE metadata server for the project ID and for a short-lived access token of the pod's Kubernetes ServiceAccount (Workload Identity Federation for GKE; the metadata server is also where Application Default Credentials come from in GKE). Then it uploads the file with the Cloud Storage JSON API to `NAMESPACE/todos-YYYYMMDDTHHMMSSZ.dump`, with `ifGenerationMatch=0`, so an existing object is never overwritten. Anything but HTTP 200 fails the container.
+
+`postgres:17` has `pg_dump` but no Google Cloud tools, and the Google Cloud CLI images have an older `pg_dump`; two containers with a shared directory avoid building a custom image. A failed dump or upload fails the pod, and the Job tries again at most twice (`backoffLimit: 2`), each time in a new pod with an empty directory, so a half-written file is never uploaded. `concurrencyPolicy: Forbid` and `activeDeadlineSeconds: 900` keep two runs from overlapping. The last 3 successful and 3 failed Jobs are kept for their logs.
+
+No key and no Google service account are used: Cloud Storage IAM gives `roles/storage.objectCreator` on this bucket only to the Kubernetes ServiceAccount `project/todo-backup`. That role can create objects but not read, overwrite or delete them, so the backup job cannot damage older backups.
+
+The bucket name is built from the project ID the metadata server reports, so the project ID is not in the repository. Another bucket can be set with the environment variable `BACKUP_BUCKET` of the `upload` container.
+
+**Branch environments.** The same Kustomization is deployed to every branch namespace (exercise 3.7). There the deployment workflow adds a patch that suspends `todo-backup` (`suspend: true`), so branch databases are not backed up. Even if a branch job were started, its ServiceAccount (`BRANCH/todo-backup`) has no role on the bucket, and its objects would be under its own `BRANCH/` prefix, never next to or over the backups of `main` under `project/`.
+
+### 1. Google Cloud setup (once, by the project owner)
+
+Workload Identity Federation for GKE on the cluster and the GKE metadata server on the node pool. The node pool update recreates the nodes one by one, so the project is unavailable for a few minutes; its disks and data are kept.
+
+```bash
+PROJECT_ID=$(gcloud config get-value project)
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+
+gcloud container clusters update dwk-cluster --zone=europe-north1-b \
+  --workload-pool="$PROJECT_ID.svc.id.goog"
+gcloud container node-pools update default-pool --cluster=dwk-cluster --zone=europe-north1-b \
+  --workload-metadata=GKE_METADATA
+```
+
+The bucket, private, in the same region as the cluster:
+
+```bash
+gcloud storage buckets create "gs://$PROJECT_ID-todo-backups" \
+  --location=europe-north1 --uniform-bucket-level-access --public-access-prevention
+```
+
+Let only the Kubernetes ServiceAccount `todo-backup` in the namespace `project` create objects in it:
+
+```bash
+gcloud storage buckets add-iam-policy-binding "gs://$PROJECT_ID-todo-backups" \
+  --role=roles/storage.objectCreator \
+  --member="principal://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$PROJECT_ID.svc.id.goog/subject/ns/project/sa/todo-backup"
+```
+
+Optional, to keep the storage cost low: delete backups older than 30 days automatically.
+
+```bash
+printf '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30}}]}' > lifecycle.json
+gcloud storage buckets update "gs://$PROJECT_ID-todo-backups" --lifecycle-file=lifecycle.json
+rm lifecycle.json
+```
+
+### 2. Deploy
+
+Push to `main`. The deployment workflow applies the Kustomization, which now also contains the ServiceAccount and the CronJob. Check:
+
+```bash
+kubectl --context "$GKE_CTX" get serviceaccount todo-backup -n project
+kubectl --context "$GKE_CTX" get cronjob -n project
+```
+
+`todo-backup` has the schedule `0 2 * * *`, the time zone `Etc/UTC` and `SUSPEND False`; `todo-cronjob` is unchanged.
+
+### 3. Test without waiting a day
+
+Start one run from the CronJob by hand and read the logs of both steps:
+
+```bash
+kubectl --context "$GKE_CTX" create job todo-backup-manual-1 --from=cronjob/todo-backup -n project
+kubectl --context "$GKE_CTX" wait --for=condition=complete job/todo-backup-manual-1 -n project --timeout=300s
+kubectl --context "$GKE_CTX" logs job/todo-backup-manual-1 -n project -c pg-dump
+kubectl --context "$GKE_CTX" logs job/todo-backup-manual-1 -n project -c upload
+```
+
+The logs end with `pg_dump OK: N bytes` and `Uploaded gs://PROJECT_ID-todo-backups/project/todos-...dump (N bytes)`. If the `wait` times out, `kubectl describe job todo-backup-manual-1 -n project` and the logs show which step failed (for example HTTP 403 if the IAM binding is missing).
+
+Check the bucket (also visible in the Google Cloud console under **Cloud Storage → Buckets**, where a backup can be downloaded):
+
+```bash
+gcloud storage ls -l "gs://$PROJECT_ID-todo-backups/project/"
+```
+
+Delete the manual Job when done (the backup in the bucket stays):
+
+```bash
+kubectl --context "$GKE_CTX" delete job todo-backup-manual-1 -n project
+```
+
+### 4. Restore test
+
+A backup is only useful if it can be restored. Restore it into a separate test database next to the real one, and compare:
+
+```bash
+BACKUP=$(gcloud storage ls "gs://$PROJECT_ID-todo-backups/project/" | sort | tail -1)
+gcloud storage cp "$BACKUP" todos.dump
+
+kubectl --context "$GKE_CTX" exec -i -n project todo-postgres-0 -c postgres -- \
+  sh -c 'cat > /tmp/todos.dump' < todos.dump
+kubectl --context "$GKE_CTX" exec -n project todo-postgres-0 -c postgres -- sh -c '
+  createdb -U "$POSTGRES_USER" todos_restore_test &&
+  pg_restore -U "$POSTGRES_USER" -d todos_restore_test --no-owner /tmp/todos.dump &&
+  psql -U "$POSTGRES_USER" -d todos_restore_test -c "SELECT count(*) FROM todos" &&
+  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM todos"'
+```
+
+Both counts are the same (unless a todo was added after the backup). Then remove the test database and the copies:
+
+```bash
+kubectl --context "$GKE_CTX" exec -n project todo-postgres-0 -c postgres -- sh -c '
+  dropdb -U "$POSTGRES_USER" todos_restore_test && rm /tmp/todos.dump'
+rm todos.dump
+```
+
+To really restore `main` from a backup (this replaces the current todos), use the same steps with `pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner /tmp/todos.dump`.
+
+### When the cluster is deleted
+
+The bucket and its backups are not part of the cluster and stay. A new cluster needs Workload Identity again (step 1, the first two commands) and gets the ServiceAccount and the CronJob from the deployment workflow. The IAM binding names the namespace and the ServiceAccount, not the cluster, so it keeps working. To delete the backups at the end of the course: `gcloud storage rm --recursive "gs://$PROJECT_ID-todo-backups"`.
