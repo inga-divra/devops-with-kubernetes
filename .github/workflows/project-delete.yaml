@@ -95,7 +95,11 @@ jobs:
         env:
           NAMESPACE: ${{ steps.check.outputs.namespace }}
         run: |
-          if [[ -z "$(kubectl get namespace "$NAMESPACE" --ignore-not-found -o name)" ]]; then
+          # GET of one namespace (allowed), never LIST. An error here (for
+          # example Forbidden) fails the step instead of looking like
+          # "does not exist".
+          EXISTS="$(kubectl get namespace "$NAMESPACE" --ignore-not-found -o name)"
+          if [[ -z "$EXISTS" ]]; then
             echo "Namespace $NAMESPACE does not exist. Nothing to delete." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -106,10 +110,33 @@ jobs:
             exit 1
           fi
 
+          # Only for the log; does not stop the deletion if it fails
           echo "Deleting namespace $NAMESPACE with:"
-          kubectl get deployment,statefulset,cronjob,service,pvc -n "$NAMESPACE"
+          kubectl get deployment,statefulset,cronjob,service,pvc -n "$NAMESPACE" || true
 
-          # Waits until Kubernetes has deleted everything in it, including the
-          # LoadBalancer and the PersistentVolumeClaims
-          kubectl delete namespace "$NAMESPACE" --ignore-not-found --wait=true --timeout=10m
-          echo "Branch $BRANCH deleted: namespace $NAMESPACE deleted." | tee -a "$GITHUB_STEP_SUMMARY"
+          # --wait=false: kubectl would wait with a LIST/WATCH of all namespaces,
+          # which the service account may not do. It may GET one namespace, so
+          # the step polls that instead.
+          kubectl delete namespace "$NAMESPACE" --ignore-not-found --wait=false
+
+          # Kubernetes now deletes everything in the namespace, including the
+          # LoadBalancer and the PersistentVolumeClaims, then the namespace.
+          # Poll with GET for at most TIMEOUT seconds
+          TIMEOUT=900
+          INTERVAL=10
+          for (( WAITED = 0; WAITED <= TIMEOUT; WAITED += INTERVAL )); do
+            if ! EXISTS="$(kubectl get namespace "$NAMESPACE" --ignore-not-found -o name)"; then
+              # A failed GET is not "deleted": try again
+              echo "::warning::could not read namespace $NAMESPACE (${WAITED}s), trying again"
+            elif [[ -z "$EXISTS" ]]; then
+              echo "Branch $BRANCH deleted: namespace $NAMESPACE deleted after about ${WAITED}s." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            elif (( WAITED % 60 == 0 )); then
+              PHASE="$(kubectl get namespace "$NAMESPACE" --ignore-not-found -o jsonpath='{.status.phase}' || true)"
+              echo "Waiting for namespace $NAMESPACE to be deleted (${WAITED}s, phase ${PHASE:-unknown})"
+            fi
+            sleep "$INTERVAL"
+          done
+
+          echo "::error::namespace $NAMESPACE still exists after ${TIMEOUT}s. Kubernetes keeps deleting it in the background; check it with: kubectl get namespace $NAMESPACE -o yaml"
+          exit 1

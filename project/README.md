@@ -621,6 +621,7 @@ How it works:
 - Because the run is on `main`, the Workload Identity provider (`refs/heads/...`) and the environment `GKE_PROJECT` (branch rule `main`) accept it. Nothing changes in Google Cloud or GitHub.
 - It uses the same `concurrency` group as the deployment of that branch, so a deployment that is still running finishes first and the namespace is deleted after it.
 - It can run again safely: if the namespace does not exist, the run is green and says `Nothing to delete`.
+- It starts the deletion with `kubectl delete namespace --wait=false` and then checks the namespace with `kubectl get namespace NAME` every 10 seconds, for at most 15 minutes. `kubectl delete --wait` is not used: it waits with a LIST/WATCH of all namespaces, and the service account may only GET a namespace by name (`Forbidden: cannot list namespaces`). The service account gets no `list` right. A failed GET is retried and never counted as "deleted".
 
 | Deleted branch | What happens |
 | --- | --- |
@@ -699,7 +700,7 @@ The `delete` workflow runs only if it is on `main`, so push it before deleting a
    ```
 
 2. Delete the branch on GitHub: **Code → branches → test-branch → Delete** (the trash icon).
-3. **Actions → Delete the environment of a branch**: a new run for the deleted branch must be green. The step **Delete the namespace** lists what is deleted and ends with `Branch test-branch deleted: namespace test-branch deleted.`
+3. **Actions → Delete the environment of a branch**: a new run for the deleted branch must be green. The step **Delete the namespace** lists what is deleted and ends with `Branch test-branch deleted: namespace test-branch deleted after about N s.` (usually a few minutes, most of it for the load balancer)
 4. Check that the environment is gone and `main` is not touched:
 
    ```bash
