@@ -999,3 +999,30 @@ kubectl --context "$GKE_CTX" rollout undo statefulset/todo-postgres -n project
 kubectl --context "$GKE_CTX" rollout undo deployment/the-project -n project
 kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project
 ```
+
+## Exercise 3.12 — GKE application logs
+
+GKE sends the logs of the cluster to Cloud Logging. Logging of workloads is enabled for `dwk-cluster` (the default for new clusters), so everything the containers write to stdout and stderr is collected without any agent of our own. The setting can be checked with the command below; the list of components must contain `WORKLOADS`:
+
+```bash
+gcloud container clusters describe dwk-cluster --zone=europe-north1-b \
+  --format="yaml(loggingConfig)"
+```
+
+`todo-backend` writes one JSON object per line. Cloud Logging turns such a line into the structured field `jsonPayload`, so the log entries can be searched by their fields. When a todo is created, the backend logs the event `TODO_CREATED` with the id, the text and the HTTP status.
+
+To find these logs: **Google Cloud Console → Logging → Logs Explorer**, and run this query:
+
+```text
+resource.type="k8s_container"
+resource.labels.cluster_name="dwk-cluster"
+resource.labels.namespace_name="project"
+resource.labels.container_name="todo-backend"
+jsonPayload.event="TODO_CREATED"
+```
+
+Without the last line it shows all logs of `todo-backend`; with `container_name="the-project"` it shows the frontend. The logs of the cluster can also be opened from **Kubernetes Engine → Workloads → todo-backend → Logs**.
+
+The todo `Exercise 3.12 logs in GKE` was created at `http://PROJECT_IP/`, and its log entry appeared in Logs Explorer within seconds: event `TODO_CREATED`, outcome `created`, status `201` and the text of the todo, from the container `todo-backend` in the namespace `project` of `dwk-cluster`.
+
+![Logs Explorer: the TODO_CREATED log entry of todo-backend in GKE](images/exercise-3.12-logs.png)
