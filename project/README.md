@@ -1026,3 +1026,137 @@ Without the last line it shows all logs of `todo-backend`; with `container_name=
 The todo `Exercise 3.12 logs in GKE` was created at `http://PROJECT_IP/`, and its log entry appeared in Logs Explorer within seconds: event `TODO_CREATED`, outcome `created`, status `201` and the text of the todo, from the container `todo-backend` in the namespace `project` of `dwk-cluster`.
 
 ![Logs Explorer: the TODO_CREATED log entry of todo-backend in GKE](images/exercise-3.12-logs.png)
+
+## Health checks and the break button (exercise 4.2)
+
+The frontend and the backend now have their own health endpoints, and both Deployments have a `readinessProbe` and a `livenessProbe`. The two kinds of probes check different things on purpose:
+
+- **Readiness** asks "can this pod serve todos right now?" It checks the database. A pod that is not Ready is only taken out of its Service; it is **not** restarted, and it comes back by itself.
+- **Liveness** asks "does this process still work?" It never checks the database. If it fails, the kubelet restarts the container. A database outage therefore never causes a restart loop: restarting the apps cannot repair PostgreSQL.
+
+| Deployment | Probe | Path | Checks | Period, failures |
+| --- | --- | --- | --- | --- |
+| `todo-backend` | readiness | `/readyz` | PostgreSQL answers `SELECT 1` (2 s timeout) | 5 s, 2 |
+| `todo-backend` | liveness | `/healthz` | the process answers | 10 s, 3 |
+| `the-project` | readiness | `/readyz` | not broken, and `todo-backend` `/readyz` is `200` | 5 s, 2 |
+| `the-project` | liveness | `/healthz` | the process answers and is not broken | 10 s, 2 |
+| `todo-postgres` | readiness | `pg_isready` | PostgreSQL accepts connections (not changed) | 5 s, 3 |
+
+Readiness is a chain, the same idea as in exercise 4.1: when PostgreSQL does not answer, `todo-backend` is not Ready, so its Service has no endpoints, so `the-project` is not Ready either. When the database is back, both become Ready again without a restart. Liveness is not a chain: each app checks only itself.
+
+The probes are in [manifests/todo-backend-deployment.yaml](manifests/todo-backend-deployment.yaml) and [manifests/the-project-deployment.yaml](manifests/the-project-deployment.yaml). PostgreSQL, the CronJobs, the backup, the resources, the Services and both PersistentVolumeClaims are not changed. Successful probe requests are not logged by `todo-backend`, so the logs of exercise 3.12 do not fill up with them.
+
+### The break button
+
+The page has a red **break the app** button when `BREAK_ENABLED` is `"true"` (where it is on, see [Where the button is on](#where-the-button-is-on)). How it works, in detail in [../the_project/README.md](../the_project/README.md#health-checks-and-the-break-button-exercise-42):
+
+1. The button sends `POST /break`. The frontend process marks itself `broken` in memory. From now on it answers every request with `500` and the **System Failure** page.
+2. `/readyz` answers `503`: after 5–10 seconds the pod is taken out of `the-project-svc`.
+3. `/healthz` answers `500`: after 2 failed checks, 10–20 seconds, the kubelet restarts the container (`Liveness probe failed ... statuscode: 500`, then `Container the-project failed liveness probe, will be restarted`).
+4. The new process is not broken. When its `/readyz` answers `200`, the pod gets traffic again. The pod, its Persistent Disk and `RESTARTS` + 1 show that it was a restart of the container, not a new pod.
+5. The System Failure page in the browser asks `/readyz` every 3 seconds and shows the todos again by itself.
+
+Nothing is deleted: the todos, PostgreSQL, the PersistentVolumeClaims and the backups are not touched. The frontend now also stops at once on `SIGTERM` (node is process 1 in the container), so the restart does not wait 30 seconds.
+
+### Where the button is on
+
+The button has **no authentication**: whoever can open the page can press it, or send `POST /break` with curl. The cooldown below only limits how often; it is not an authorization. A password inside the page or its JavaScript would not help either, because every visitor can read it. So the button is not protected by a secret, it is switched **off where it must not be used**:
+
+| Environment | `BREAK_ENABLED` | Why |
+| --- | --- | --- |
+| `main`, namespace `project` (the public Todo app), on every push | `"false"`: no button, `POST /break` answers `404` | the value in [manifests/the-project-configmap.yaml](manifests/the-project-configmap.yaml) |
+| a branch environment (exercise 3.7), namespace = branch name | `"true"` | the workflow adds `BREAK_ENABLED=true` to the env of the `the-project` Deployment |
+| `main`, run by hand with **enable_break** ticked | `"true"` until the next push or run without the box | for a controlled demonstration only |
+
+How the workflow does it, in [../.github/workflows/project.yaml](../.github/workflows/project.yaml): the variable `BREAK_ENABLED` of the workflow is `true` for every branch except `main`, and for `main` only when the run was started by hand with the box `enable_break`. Then the Deploy step adds one more Kustomize patch, the same way as the suspend patch of the backup CronJob (exercise 3.10):
+
+```bash
+kustomize edit add patch --kind Deployment --name the-project \
+  --patch '[{"op": "add", "path": "/spec/template/spec/containers/0/env/-", "value": {"name": "BREAK_ENABLED", "value": "true"}}]'
+```
+
+A variable in `env` wins over the same name from `envFrom` (the ConfigMap). The patch changes the pod template, so the pod is restarted with the button, and a later deployment without the patch removes it again the same way. The run summary shows `break button: true` or `false`.
+
+A branch environment also has a public IP address, but everything in it is separate from `main`: its own namespace, pods, PostgreSQL, Secret and disks, with test data only. A break there cannot stop the public Todo app. The address is temporary: deleting the branch deletes the whole namespace (exercise 3.8).
+
+The other limits stay:
+
+- `POST /break` answers `429` until the container has run `BREAK_COOLDOWN_SECONDS` (`300`). Because a break restarts the container, the app can be broken at most once in about 5.5 minutes. This also means: **after a deployment, wait 5 minutes before testing the button.**
+- It is a `POST` form, so link previews, crawlers and browser prefetching never trigger it.
+- There is only one replica, so a break stops the whole app for a moment. With 2 replicas, the Service would send the traffic to the other pod; with one it shows the effect of the exercise.
+
+**Controlled demonstration in `main`** (only if really needed): **Actions → Deploy the project to GKE → Run workflow**, branch `main`, tick **enable_break**, **Run workflow**. Afterwards run it again without the box (or push), and check that `curl -i -X POST http://PROJECT_IP/break` answers `404`.
+
+### Deploy and test
+
+A push of the changed files deploys automatically (workflow of exercise 3.6). The button is tested only in a branch environment (exercise 3.7), so the public app in `main` is never broken:
+
+1. In GitHub Desktop create the branch `ex-4-2`, commit and **Publish branch**. Wait for a green **Deploy the project to GKE** run; its summary shows `http://BRANCH_IP/ (break button: true)`.
+2. Test as below with `NS=ex-4-2`.
+3. Merge `ex-4-2` into `main` and push `main`. The run summary shows `break button: false`. Check `main` with step 1 below and `NS=project`, and that the button is off:
+
+   ```bash
+   curl -s "http://$IP/" | grep -c "break the app"     # 0
+   curl -i -X POST "http://$IP/break"                  # 404
+   ```
+
+4. Delete the branch `ex-4-2` on GitHub: the workflow of exercise 3.8 deletes its namespace.
+
+```bash
+GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
+NS=ex-4-2        # project for the check of main in step 3
+IP=$(kubectl --context "$GKE_CTX" get svc the-project-svc -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+# 1. Everything is Ready, the probes are there
+kubectl --context "$GKE_CTX" get pods -n "$NS"
+kubectl --context "$GKE_CTX" describe deployment the-project todo-backend -n "$NS" | grep -E "Liveness|Readiness"
+curl -i "http://$IP/healthz"
+curl -i "http://$IP/readyz"
+```
+
+All pods are `1/1` and both answers are `200`.
+
+**2. Break the app (branch only).** Wait 5 minutes after the deployment (otherwise the button answers `429`). Watch the pods in one terminal:
+
+```bash
+kubectl --context "$GKE_CTX" get pods -n "$NS" -l app=the-project -w
+```
+
+Open `http://$IP/` in the browser and press **break the app**. Expected:
+
+- The browser shows **System Failure**; `curl -i http://$IP/healthz` gives `500 broken` (or no answer once the pod is not Ready).
+- The pod goes `1/1` → `0/1`, then `RESTARTS` becomes `1`, then `1/1` again, within about 30–40 seconds.
+- The browser goes back to the todo list by itself; all todos are still there.
+
+```bash
+kubectl --context "$GKE_CTX" get events -n "$NS" --sort-by=.lastTimestamp | grep -iE "probe|restart|kill"
+kubectl --context "$GKE_CTX" logs deployment/the-project -n "$NS" --previous | tail -5
+```
+
+The events show `Liveness probe failed: HTTP probe failed with statuscode: 500` and `Container the-project failed liveness probe, will be restarted`. The log of the previous container ends with `APP_BROKEN` and `SIGTERM received`.
+
+**3. Database outage (optional, only in the branch namespace).** This stops the branch's own PostgreSQL. Its PersistentVolumeClaim stays, so no data is lost:
+
+```bash
+kubectl --context "$GKE_CTX" scale statefulset todo-postgres -n "$NS" --replicas=0
+kubectl --context "$GKE_CTX" get pods -n "$NS" -w
+```
+
+After about 10–20 seconds `todo-backend` and `the-project` are `0/1`, with `RESTARTS` unchanged (only readiness fails). Then:
+
+```bash
+kubectl --context "$GKE_CTX" scale statefulset todo-postgres -n "$NS" --replicas=1
+```
+
+When PostgreSQL is `1/1`, both apps become `1/1` again by themselves, still without restarts, and the old todos are shown.
+
+### Rollback
+
+In GitHub Desktop: **History → the commit of exercise 4.2 → Revert changes in commit**, then push `main`. The workflow deploys the old images and manifests. Quick rollback before that:
+
+```bash
+kubectl --context "$GKE_CTX" rollout undo deployment/the-project -n project
+kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project
+```
+
+The database, its Secret, the PersistentVolumeClaims and the backups are not affected by a rollback.

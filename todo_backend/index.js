@@ -23,6 +23,11 @@ const MAX_LENGTH = 140
 const MAX_BODY_BYTES = 10 * 1024
 // How long to wait before trying to set up the database again
 const DB_RETRY_MS = 3000
+// Exercise 4.2: the readiness check gives the database this long to answer.
+// It is shorter than timeoutSeconds of the readinessProbe in the Deployment.
+const READY_TIMEOUT_MS = 2000
+// Probe requests come every few seconds. Only failed ones are logged.
+const PROBE_PATHS = ['/healthz', '/readyz']
 
 // Logs are written as one JSON object per line to stdout (errors to stderr).
 // Kubernetes keeps them, and Alloy sends them to Loki, so they can be searched in
@@ -178,10 +183,39 @@ const createTodo = async (req, res) => {
   }
 }
 
+// Exercise 4.2, readinessProbe: ready only when the table is set up and the
+// database answers a query right now. When PostgreSQL is down, the pod is only
+// taken out of the Service; it is not restarted (see /healthz).
+const checkReady = async (res) => {
+  if (!dbReady) {
+    sendJson(res, 503, { status: 'not ready', reason: 'database not set up yet' })
+    return
+  }
+  let timer
+  try {
+    await Promise.race([
+      pool.query('SELECT 1'),
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), READY_TIMEOUT_MS)
+      }),
+    ])
+    sendJson(res, 200, { status: 'ready' })
+  } catch (error) {
+    // The details go to the log only, the public answer stays short
+    log('READINESS_FAILED', { outcome: 'error', reason: error.message })
+    sendJson(res, 503, { status: 'not ready', reason: 'database not available' })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const server = http.createServer((req, res) => {
   // Request log: one line for every request when the response is sent.
   const started = Date.now()
   res.on('finish', () => {
+    if (PROBE_PATHS.includes(req.url) && res.statusCode < 400) {
+      return
+    }
     log('HTTP_REQUEST', {
       outcome: res.statusCode < 400 ? 'ok' : 'failed',
       method: req.method,
@@ -198,6 +232,18 @@ const server = http.createServer((req, res) => {
 
   if (req.url === '/todos' && req.method === 'POST') {
     createTodo(req, res)
+    return
+  }
+
+  // Exercise 4.2, livenessProbe: the process answers HTTP. The database is not
+  // checked here, so a PostgreSQL outage never causes a restart loop.
+  if (req.url === '/healthz' && req.method === 'GET') {
+    sendJson(res, 200, { status: 'ok' })
+    return
+  }
+
+  if (req.url === '/readyz' && req.method === 'GET') {
+    checkReady(res)
     return
   }
 

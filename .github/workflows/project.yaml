@@ -30,6 +30,14 @@ on:
       - '!**/*.md'
   # Run by hand from the Actions tab, for any branch
   workflow_dispatch:
+    inputs:
+      # Exercise 4.2: branch environments always get the button. For main it
+      # is off, unless this box is ticked for a controlled demonstration.
+      # The next push or run without the box turns it off again.
+      enable_break:
+        description: 'Exercise 4.2: show the "break the app" button in main (namespace project)'
+        type: boolean
+        default: false
 
 # id-token: write lets the job get a GitHub OIDC token for Google Cloud
 permissions:
@@ -51,6 +59,9 @@ env:
   NAMESPACE: ${{ github.ref_name == 'main' && 'project' || github.ref_name }}
   # For example main-<sha> or my-branch-<sha>: every image tag is used once
   TAG: ${{ github.ref_name }}-${{ github.sha }}
+  # Exercise 4.2: "true" in every branch environment; in main only when the
+  # workflow is run by hand with enable_break ticked. A push to main: "false".
+  BREAK_ENABLED: ${{ (github.ref_name != 'main' || inputs.enable_break == true) && 'true' || 'false' }}
 
 defaults:
   run:
@@ -177,6 +188,15 @@ jobs:
             kustomize edit add patch --kind CronJob --name todo-backup \
               --patch '[{"op": "add", "path": "/spec/suspend", "value": true}]'
           fi
+          # Exercise 4.2: the ConfigMap has BREAK_ENABLED "false". Here the
+          # Deployment gets BREAK_ENABLED "true" in its own env, which wins over
+          # envFrom. It changes the pod template, so the pod is restarted with
+          # it, and a later run without it turns the button off the same way.
+          echo "Break button in namespace $NAMESPACE: $BREAK_ENABLED"
+          if [[ "$BREAK_ENABLED" == true ]]; then
+            kustomize edit add patch --kind Deployment --name the-project \
+              --patch '[{"op": "add", "path": "/spec/template/spec/containers/0/env/-", "value": {"name": "BREAK_ENABLED", "value": "true"}}]'
+          fi
           kustomize edit set image \
             "ingadivra/the-project=$FRONTEND_IMAGE" \
             "ingadivra/todo-backend=$BACKEND_IMAGE" \
@@ -203,5 +223,5 @@ jobs:
             [[ -n "$IP" ]] && break
             sleep 5
           done
-          echo "Branch $GITHUB_REF_NAME, namespace $NAMESPACE: http://${IP:-pending}/" \
+          echo "Branch $GITHUB_REF_NAME, namespace $NAMESPACE: http://${IP:-pending}/ (break button: $BREAK_ENABLED)" \
             | tee -a "$GITHUB_STEP_SUMMARY"

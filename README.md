@@ -51,6 +51,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 ### Chapter 5
 
 - [4.1.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.1) — Readiness probe
+- [4.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.2) — The project, step 21
 
 ## Namespaces
 
@@ -69,4 +70,4 @@ kubectl apply -f namespaces/project.yaml
 
 From exercise 3.1, some applications also run in Google Kubernetes Engine (GKE). Ping-pong uses the same `exercises` namespace there, with its own manifests in [ping_pong/manifests-gke](ping_pong/manifests-gke). In exercise 3.2, Log output and Ping-pong share one GKE Ingress, see [log_output/manifests-gke](log_output/manifests-gke). In exercise 3.3, the Ingress is replaced with the Gateway API, see [log_output/manifests-gke-gateway](log_output/manifests-gke-gateway). In exercise 3.4, the HTTPRoute rewrites `/pingpong` to `/` for Ping-pong, see [log_output/manifests-gke-rewrite](log_output/manifests-gke-rewrite).
 
-From exercise 3.5, the project is also deployed to GKE with Kustomize (`kubectl apply -k project`), in the namespace `project`, see [project](project). From exercise 3.6, the GitHub Actions workflow [.github/workflows/project.yaml](.github/workflows/project.yaml) builds and deploys it automatically on every push to `main`. From exercise 3.7, every other branch is deployed the same way to its own namespace with the name of the branch, while `main` stays in `project`. From exercise 3.8, the workflow [.github/workflows/project-delete.yaml](.github/workflows/project-delete.yaml) deletes the namespace of a branch when the branch is deleted on GitHub. From exercise 3.10, the CronJob `todo-backup` backs up the database of `main` once a day to Google Cloud Storage.
+From exercise 3.5, the project is also deployed to GKE with Kustomize (`kubectl apply -k project`), in the namespace `project`, see [project](project). From exercise 3.6, the GitHub Actions workflow [.github/workflows/project.yaml](.github/workflows/project.yaml) builds and deploys it automatically on every push to `main`. From exercise 3.7, every other branch is deployed the same way to its own namespace with the name of the branch, while `main` stays in `project`. From exercise 3.8, the workflow [.github/workflows/project-delete.yaml](.github/workflows/project-delete.yaml) deletes the namespace of a branch when the branch is deleted on GitHub. From exercise 3.10, the CronJob `todo-backup` backs up the database of `main` once a day to Google Cloud Storage. From exercise 4.2, the frontend and the backend have readiness and liveness probes, and the page has a "break the app" button that is repaired by the livenessProbe. The button is on only in branch environments, not in the public app of `main`.

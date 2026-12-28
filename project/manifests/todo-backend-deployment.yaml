@@ -48,3 +48,23 @@ spec:
                 secretKeyRef:
                   name: todo-postgres-secret
                   key: POSTGRES_PASSWORD
+          # Exercise 4.2. Readiness: the database answers SELECT 1. When
+          # PostgreSQL is down, the pod leaves the Service until it is back.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          # Liveness: the process answers HTTP. The database is not checked,
+          # so a PostgreSQL outage does not cause a restart loop.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
