@@ -4,6 +4,8 @@ Backend for the course project ([the_project](../the_project)) of the University
 
 - `GET /todos` returns all todos as JSON, for example `[{"id":1,"text":"Learn Kubernetes"}]`.
 - `POST /todos` creates a todo. The body is JSON: `{"text": "Learn Kubernetes"}`. The response is `201` with the new todo.
+- `GET /healthz` (exercise 4.2) returns `200` while the process works. It does not check the database. Used by the `livenessProbe`.
+- `GET /readyz` (exercise 4.2) returns `200` only when the table is set up and PostgreSQL answers `SELECT 1` within 2 seconds, otherwise `503`. Used by the `readinessProbe`. See [Health checks](#health-checks-exercise-42).
 - Other paths return `404`.
 
 ## Validation
@@ -27,7 +29,8 @@ Every request and every todo sent to the backend is logged to stdout (errors to 
 | `TODO_CREATED` | the todo was saved (`201`) | `id`, `text`, `length` |
 | `TODO_REJECTED` | the todo was not accepted (`400`), logged before the response is sent | `reason`, `text` and `length` (or `body` for invalid JSON) |
 | `TODO_FAILED` | the database did not answer (`503`) | `reason`, `text`, `length` |
-| `HTTP_REQUEST` | every request, when the response is sent | `method`, `path`, `status`, `duration_ms` |
+| `HTTP_REQUEST` | every request, when the response is sent. Successful `/healthz` and `/readyz` probe requests are not logged, failed ones are | `method`, `path`, `status`, `duration_ms` |
+| `READINESS_FAILED` | `/readyz` answered `503` because the database did not answer | `reason` |
 | `TODOS_LIST_FAILED`, `DB_CONNECTED`, `DB_UNAVAILABLE`, `DB_CONNECTION_ERROR`, `SERVER_STARTED` | database and server state | `reason` and similar |
 
 Every line also has `time` and `outcome` (`ok`, `created`, `rejected`, `failed` or `error`). Example of a rejected todo:
@@ -270,3 +273,18 @@ The log lines are JSON, so Loki can parse them and filter by field:
 ```
 
 The old todos are still there: open http://localhost:8081/ or run `curl -s http://localhost:2347/todos`. Only the backend image changed. The database, its volume and its Secret are the same.
+
+## Health checks (exercise 4.2)
+
+In GKE ([../project/manifests/todo-backend-deployment.yaml](../project/manifests/todo-backend-deployment.yaml)) the Deployment has two probes. They check different things on purpose:
+
+| Probe | Path | Checks | When it fails |
+| --- | --- | --- | --- |
+| `readinessProbe` | `/readyz` | PostgreSQL answers `SELECT 1` (2 s timeout) | after 2 failed checks (every 5 s) the pod is taken out of `todo-backend-svc`; it comes back by itself when the database answers again |
+| `livenessProbe` | `/healthz` | the Node.js process answers HTTP | after 3 failed checks (every 10 s) the container is restarted |
+
+The database is checked only by readiness. A PostgreSQL outage makes the backend **not Ready**, but it is not restarted: a restart cannot repair the database, and it would only cause a restart loop. When PostgreSQL is back, the connection pool connects again and the pod becomes Ready without a restart.
+
+The `/readyz` answer is short (`database not available`), without host names or error details. The real error is logged as `READINESS_FAILED`. The frontend's own readiness check also asks this endpoint, see [../the_project/README.md](../the_project/README.md).
+
+The k3d manifests in [manifests](manifests) are not changed; they still use the image `ingadivra/todo-backend:2.10`.

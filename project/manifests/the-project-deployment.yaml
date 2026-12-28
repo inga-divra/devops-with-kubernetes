@@ -47,3 +47,25 @@ spec:
           volumeMounts:
             - name: project-data
               mountPath: /usr/src/app/files
+          # Exercise 4.2. Readiness: not broken, and todo-backend is ready
+          # (its database answers). Without the database the pod only gets no
+          # traffic; it is not restarted.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          # Liveness: this process itself works. It fails only after the
+          # "break the app" button; then the container is restarted after
+          # 2 failed checks (10-20 seconds), which repairs the app.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 2

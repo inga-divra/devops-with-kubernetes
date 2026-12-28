@@ -15,6 +15,10 @@ The source code has no hard-coded ports, URLs or file paths. All settings are en
 | `TODO_BACKEND_URL` | `http://todo-backend-svc:2347/todos` | ConfigMap `the-project-config` (`manifests/configmap.yaml`) |
 | `IMAGE_URL` | `https://picsum.photos/1200` | ConfigMap `the-project-config` |
 | `IMAGE_CACHE_MINUTES` | `10` | ConfigMap `the-project-config` |
+| `BREAK_ENABLED` | `false`; `true` in branch environments | ConfigMap `the-project-config`, GKE only ([../project/manifests/the-project-configmap.yaml](../project/manifests/the-project-configmap.yaml)); the deployment workflow sets `true` for branches, exercise 4.2 |
+| `BREAK_COOLDOWN_SECONDS` | `300` | the same ConfigMap, exercise 4.2 |
+
+The k3d manifests in [manifests](manifests) do not have the two `BREAK_` variables, because they still use the older image `ingadivra/the-project:2.6`.
 
 The Deployment loads all keys of the ConfigMap as environment variables with `envFrom`.
 
@@ -27,7 +31,7 @@ kubectl rollout restart deployment/the-project -n project
 Run the application locally (from the `the_project` directory), with todo-backend running on port 3002:
 
 ```bash
-PORT=3001 IMAGE_PATH=./files/image.jpg IMAGE_URL=https://picsum.photos/1200 IMAGE_CACHE_MINUTES=10 TODO_BACKEND_URL=http://localhost:3002/todos node index.js
+PORT=3001 IMAGE_PATH=./files/image.jpg IMAGE_URL=https://picsum.photos/1200 IMAGE_CACHE_MINUTES=10 TODO_BACKEND_URL=http://localhost:3002/todos BREAK_ENABLED=true BREAK_COOLDOWN_SECONDS=10 node index.js
 ```
 
 ## Todos
@@ -193,3 +197,32 @@ kubectl apply -k project
 ```
 
 The step-by-step instructions are in [../project/README.md](../project/README.md). The code is the same; the GKE images are `ingadivra/the-project:3.5`, `ingadivra/todo-backend:3.5` and `ingadivra/todo-cronjob:3.5`, built for `linux/amd64` and `linux/arm64`. In GKE the frontend is public through the LoadBalancer Service `the-project-svc`, and its image cache is on a Persistent Disk instead of the local k3d volume. The k3d manifests above are not changed.
+
+## Health checks and the break button (exercise 4.2)
+
+New endpoints:
+
+| Request | Answer |
+| --- | --- |
+| `GET /healthz` | `200 ok`; `500 broken` after the break button. Used by the `livenessProbe`. Does not check todo-backend or the database |
+| `GET /readyz` | `200 ready` only when the app is not broken **and** todo-backend's `/readyz` answers `200` (so the database answers); otherwise `503`. Used by the `readinessProbe` |
+| `POST /break` | breaks the app (see below). `404` when `BREAK_ENABLED` is `false`, `429` during the cooldown |
+
+When `BREAK_ENABLED` is `true`, a red **break the app** button is shown below the todos. Pressing it sends `POST /break`, and the app stays broken until its container is restarted:
+
+1. The app keeps the state `broken` in memory. From now on every request (`/`, `/image`, `POST /todos`) gets `500` and the **System Failure** page: "The Todo App is currently unhealthy. Please wait for recovery." No todo can be added, but nothing is deleted.
+2. `/readyz` answers `503`, so after about 10 seconds the readinessProbe takes the pod out of `the-project-svc`.
+3. `/healthz` answers `500`. After 2 failed checks (every 10 seconds) the livenessProbe makes the kubelet **restart the container**. The new process starts with `broken = false`.
+4. The pod stays the same, with the same Persistent Disk, so the cached image stays too. When `/readyz` answers `200` again, the pod gets traffic again. `RESTARTS` of the pod goes up by 1.
+5. The System Failure page in the browser asks `/readyz` every 3 seconds and goes back to the todo list by itself when the app works again. The whole outage is about 20–40 seconds.
+
+The button breaks the application process itself, not just the text on the page. The page cannot repair it; only Kubernetes can, through the livenessProbe.
+
+**Who can press it:** the button has no authentication, so whoever can open the page can press it (or send `POST /break` with curl). A password in the page or its JavaScript would be readable by every visitor, so there is none. Instead the button is **off in the public app**: with `BREAK_ENABLED: "false"` the page has no button and `POST /break` answers `404`. The deployment workflow turns it on only in branch environments (exercise 3.7), which are separate test copies of the app; see [../project/README.md](../project/README.md#where-the-button-is-on).
+
+Where it is on, a break cannot delete data: the todos, PostgreSQL, the volumes and the backups are not touched. The only possible damage is a short outage, and it is limited:
+
+- `POST /break` is refused with `429` until the container has run `BREAK_COOLDOWN_SECONDS` (`300`). A break restarts the container, so the app can be broken at most once in about 5.5 minutes, for about 30 seconds each time.
+- It is a `POST` form, so link previews, crawlers and prefetching browsers never press it.
+
+The deployment, the probes and the test are described in [../project/README.md](../project/README.md#health-checks-and-the-break-button-exercise-42).

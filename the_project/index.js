@@ -27,6 +27,31 @@ const MAX_BODY_BYTES = 10 * 1024
 // How long to wait for todo-backend before giving up
 const REQUEST_TIMEOUT_MS = 3000
 
+// Exercise 4.2: the "break the app" button.
+// BREAK_ENABLED ("true" or "false") shows the button and allows POST /break.
+// BREAK_COOLDOWN_SECONDS: the app can be broken only when the container has
+// been running at least this long. A break restarts the container, so one
+// visitor can take the app down for about 30 seconds at most once per period.
+const BREAK_ENABLED_VALUE = requireEnv('BREAK_ENABLED')
+if (!['true', 'false'].includes(BREAK_ENABLED_VALUE)) {
+  console.error('BREAK_ENABLED must be "true" or "false"')
+  process.exit(1)
+}
+const BREAK_ENABLED = BREAK_ENABLED_VALUE === 'true'
+const BREAK_COOLDOWN_SECONDS = Number(requireEnv('BREAK_COOLDOWN_SECONDS'))
+if (!(BREAK_COOLDOWN_SECONDS >= 0)) {
+  console.error('BREAK_COOLDOWN_SECONDS must be 0 or a positive number')
+  process.exit(1)
+}
+// The readiness check asks todo-backend whether it can reach the database.
+// It is shorter than timeoutSeconds of the readinessProbe in the Deployment.
+const BACKEND_READY_URL = new URL('/readyz', TODO_BACKEND_URL).href
+const READY_TIMEOUT_MS = 2000
+
+// true after the button is pressed. Only a restart of the container (by the
+// livenessProbe) makes the app work again: the value lives only in memory.
+let broken = false
+
 fs.mkdirSync(path.dirname(IMAGE_PATH), { recursive: true })
 
 // Todo text comes from users, so it is escaped before it is put into the HTML.
@@ -127,6 +152,17 @@ const renderPage = (todos) => `<!DOCTYPE html>
         border-radius: 4px;
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
       }
+      form.break {
+        display: block;
+        margin-top: 32px;
+      }
+      form.break button {
+        font-weight: 400;
+        background: #d9534f;
+      }
+      form.break button:hover {
+        background: #c9302c;
+      }
     </style>
   </head>
   <body>
@@ -141,10 +177,149 @@ const renderPage = (todos) => `<!DOCTYPE html>
 
       <h2>Todos</h2>
 ${renderTodos(todos)}
+${renderBreakButton()}
     </main>
   </body>
 </html>
 `
+
+// Exercise 4.2. A form with POST, so a link preview or a crawler following
+// links can never break the app.
+const renderBreakButton = () => {
+  if (!BREAK_ENABLED) {
+    return ''
+  }
+  return `      <form class="break" method="POST" action="/break">
+        <button type="submit">break the app</button>
+      </form>`
+}
+
+// Shown while the app is broken. The page itself asks /readyz every 3 seconds
+// and goes back to the todo list when the restarted app is ready again; while
+// the container restarts the requests fail and are simply tried again.
+const renderFailurePage = () => `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Todo App - System Failure</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 48px 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        background: #fdf0f0;
+      }
+      section {
+        max-width: 640px;
+        margin: 0 auto;
+        padding: 32px 24px;
+        text-align: center;
+        color: #8b1e1e;
+        background: #f9e3e3;
+        border: 2px solid #e0a8a8;
+        border-radius: 12px;
+      }
+      h1 {
+        margin: 0 0 20px;
+        font-size: 2.6rem;
+      }
+      p {
+        margin: 0;
+        font-size: 1.3rem;
+      }
+      small {
+        display: block;
+        margin-top: 20px;
+        color: #a35a5a;
+      }
+    </style>
+  </head>
+  <body>
+    <section>
+      <h1>System Failure</h1>
+      <p>The Todo App is currently unhealthy. Please wait for recovery.</p>
+      <small>This page reloads by itself when the app works again.</small>
+    </section>
+    <script>
+      setInterval(async () => {
+        try {
+          const response = await fetch('/readyz', { cache: 'no-store' })
+          if (response.ok) {
+            location.replace('/')
+          }
+        } catch {
+          // The app is restarting; try again in 3 seconds
+        }
+      }, 3000)
+    </script>
+  </body>
+</html>
+`
+
+const sendHtml = (res, statusCode, html) => {
+  res.statusCode = statusCode
+  res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(html)
+}
+
+const sendText = (res, statusCode, text) => {
+  res.statusCode = statusCode
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(text)
+}
+
+// POST /break: from now on every request fails and /healthz answers 500.
+// Nothing is deleted: the todos, the database and the volume are not touched.
+const breakApp = (res) => {
+  if (!BREAK_ENABLED) {
+    sendText(res, 404, 'Not found')
+    return
+  }
+  const waitSeconds = Math.ceil(BREAK_COOLDOWN_SECONDS - process.uptime())
+  if (waitSeconds > 0) {
+    console.log(`Break refused: the app was (re)started recently, ${waitSeconds} s left`)
+    sendText(res, 429, `The app was started recently. It can be broken again in ${waitSeconds} seconds.`)
+    return
+  }
+  if (!broken) {
+    broken = true
+    console.error('APP_BROKEN: the break button was pressed. /healthz now answers 500, the livenessProbe will restart the container')
+  }
+  sendHtml(res, 500, renderFailurePage())
+}
+
+// Exercise 4.2, livenessProbe: is this process still working? It does not
+// check todo-backend or the database, so their outage never restarts it.
+const checkHealth = (res) => {
+  if (broken) {
+    sendText(res, 500, 'broken')
+    return
+  }
+  sendText(res, 200, 'ok')
+}
+
+// Exercise 4.2, readinessProbe: the app can serve todos only when it is not
+// broken and todo-backend is ready, which means that the database answers.
+const checkReady = async (res) => {
+  if (broken) {
+    sendText(res, 503, 'not ready: broken')
+    return
+  }
+  try {
+    const response = await fetch(BACKEND_READY_URL, { signal: AbortSignal.timeout(READY_TIMEOUT_MS) })
+    if (!response.ok) {
+      throw new Error(`status ${response.status}`)
+    }
+    sendText(res, 200, 'ready')
+  } catch (error) {
+    // The details go to the log only, the public answer stays short
+    console.error(`Not ready: todo-backend ${BACKEND_READY_URL}: ${error.message}`)
+    sendText(res, 503, 'not ready: todo-backend or database not available')
+  }
+}
 
 // Returns the todo list from todo-backend, or null if the backend does not answer.
 const fetchTodos = async () => {
@@ -263,6 +438,27 @@ const serveImage = async (res) => {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/healthz') {
+    checkHealth(res)
+    return
+  }
+
+  if (req.method === 'GET' && req.url === '/readyz') {
+    checkReady(res)
+    return
+  }
+
+  if (req.method === 'POST' && req.url === '/break') {
+    breakApp(res)
+    return
+  }
+
+  // A broken app does not do its normal work any more, not even adding todos
+  if (broken) {
+    sendHtml(res, 500, renderFailurePage())
+    return
+  }
+
   if (req.method === 'GET' && req.url === '/') {
     servePage(res)
     return
@@ -284,6 +480,16 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
   console.log(
-    `Server started in port ${PORT}, image ${IMAGE_URL} cached ${IMAGE_CACHE_MINUTES} min in ${IMAGE_PATH}, todos from ${TODO_BACKEND_URL}`
+    `Server started in port ${PORT}, image ${IMAGE_URL} cached ${IMAGE_CACHE_MINUTES} min in ${IMAGE_PATH}, todos from ${TODO_BACKEND_URL}, break button ${BREAK_ENABLED ? `on (cooldown ${BREAK_COOLDOWN_SECONDS} s)` : 'off'}`
   )
+})
+
+// In the container node is process 1, which ignores SIGTERM unless the app
+// handles it. Without this, a restart by the livenessProbe (or a deployment)
+// would wait the whole terminationGracePeriodSeconds (30 s) for SIGKILL.
+process.on('SIGTERM', () => {
+  console.log('SIGTERM received, shutting down')
+  server.close(() => process.exit(0))
+  // Do not wait for slow open connections for more than 3 seconds
+  setTimeout(() => process.exit(0), 3000).unref()
 })
