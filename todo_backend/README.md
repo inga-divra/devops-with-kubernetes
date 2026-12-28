@@ -2,8 +2,9 @@
 
 Backend for the course project ([the_project](../the_project)) of the University of Helsinki DevOps with Kubernetes course.
 
-- `GET /todos` returns all todos as JSON, for example `[{"id":1,"text":"Learn Kubernetes"}]`.
-- `POST /todos` creates a todo. The body is JSON: `{"text": "Learn Kubernetes"}`. The response is `201` with the new todo.
+- `GET /todos` returns all todos as JSON, for example `[{"id":1,"text":"Learn Kubernetes","done":false}]`.
+- `POST /todos` creates a todo. The body is JSON: `{"text": "Learn Kubernetes"}`. The response is `201` with the new todo, `done` is `false`.
+- `PUT /todos/<id>` (exercise 4.5) sets the `done` field of a todo. The body is `{"done": true}` (or `{"done": false}`); an empty body means `{"done": true}`. The response is `200` with the todo. See [The done field](#the-done-field-exercise-45).
 - `GET /healthz` (exercise 4.2) returns `200` while the process works. It does not check the database. Used by the `livenessProbe`.
 - `GET /readyz` (exercise 4.2) returns `200` only when the table is set up and PostgreSQL answers `SELECT 1` within 2 seconds, otherwise `503`. Used by the `readinessProbe`. See [Health checks](#health-checks-exercise-42).
 - Other paths return `404`.
@@ -31,9 +32,12 @@ Every request and every todo sent to the backend is logged to stdout (errors to 
 | `TODO_FAILED` | the database did not answer (`503`) | `reason`, `text`, `length` |
 | `HTTP_REQUEST` | every request, when the response is sent. Successful `/healthz` and `/readyz` probe requests are not logged, failed ones are | `method`, `path`, `status`, `duration_ms` |
 | `READINESS_FAILED` | `/readyz` answered `503` because the database did not answer | `reason` |
+| `TODO_UPDATED` | `PUT /todos/<id>` saved the done field (`200`) | `id`, `done` |
+| `TODO_UPDATE_REJECTED` | `PUT /todos/<id>` was not accepted: `400` (`invalid_id`, `invalid_json`, `invalid_done`, `body_too_large`) or `404` (`not_found`) | `reason`, `id` |
+| `TODO_UPDATE_FAILED` | `PUT /todos/<id>`: the database did not answer (`503`) | `reason`, `id` |
 | `TODOS_LIST_FAILED`, `DB_CONNECTED`, `DB_UNAVAILABLE`, `DB_CONNECTION_ERROR`, `SERVER_STARTED` | database and server state | `reason` and similar |
 
-Every line also has `time` and `outcome` (`ok`, `created`, `rejected`, `failed` or `error`). Example of a rejected todo:
+Every line also has `time` and `outcome` (`ok`, `created`, `updated`, `rejected`, `failed` or `error`). Example of a rejected todo:
 
 ```json
 {"time":"2026-12-22T09:41:11.579Z","event":"TODO_REJECTED","outcome":"rejected","status":400,"reason":"too_long","text":"TOO-LONG-TODO-2.10 xxxx...","length":165,"max_length":140}
@@ -53,13 +57,16 @@ When the backend connects to the database, it creates the table if it does not e
 
 ```sql
 CREATE TABLE IF NOT EXISTS todos (id SERIAL PRIMARY KEY, text VARCHAR(140) NOT NULL);
+-- exercise 4.5, in its own transaction with SET LOCAL lock_timeout = '5s'
+ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE;
 ```
 
-The queries use parameters (`$1`), so the todo text is never put into the SQL string:
+The queries use parameters (`$1`, `$2`), so the todo text is never put into the SQL string:
 
 ```sql
-SELECT id, text FROM todos ORDER BY id;
-INSERT INTO todos (text) VALUES ($1) RETURNING id, text;
+SELECT id, text, done FROM todos ORDER BY id;
+INSERT INTO todos (text) VALUES ($1) RETURNING id, text, done;
+UPDATE todos SET done = $2 WHERE id = $1 RETURNING id, text, done;
 ```
 
 If the database is not ready yet, the backend keeps trying to connect every 3 seconds. While the database is not available, `GET /todos` and `POST /todos` return `503` (never an empty list). The project page then shows `Could not load todos, try again later.`
@@ -288,3 +295,41 @@ The database is checked only by readiness. A PostgreSQL outage makes the backend
 The `/readyz` answer is short (`database not available`), without host names or error details. The real error is logged as `READINESS_FAILED`. The frontend's own readiness check also asks this endpoint, see [../the_project/README.md](../the_project/README.md).
 
 The k3d manifests in [manifests](manifests) are not changed; they still use the image `ingadivra/todo-backend:2.10`.
+
+## The done field (exercise 4.5)
+
+A todo has a `done` field, `false` when the todo is created. `PUT /todos/<id>` changes it:
+
+```bash
+curl -i -X PUT -H 'Content-Type: application/json' -d '{"done": true}' http://localhost:3002/todos/1
+```
+
+```json
+{"id":1,"text":"Learn Kubernetes","done":true}
+```
+
+| Request | Response |
+| --- | --- |
+| `{"done": true}`, `{"done": false}` or an empty body (= `true`) | `200` with the todo |
+| the same request again | `200` with the same todo: PUT sets the value, so repeating it is safe |
+| id not a positive whole number (`0`, `-1`, `abc`, `1.5`, `01`, more than `2147483647`) | `400`, nothing is changed |
+| body not JSON, or `done` not `true`/`false` (`"yes"`, `1`) | `400`, nothing is changed |
+| no todo with this id | `404` |
+| database not available | `503` |
+| `GET`, `DELETE` or another method on `/todos/<id>` | `405` with `Allow: PUT` |
+
+The id is checked before the database is asked, and it is sent to PostgreSQL as a parameter. `GET /todos` and `POST /todos` also return `done`.
+
+### Database migration
+
+The backend adds the column on start, after `CREATE TABLE IF NOT EXISTS`:
+
+```sql
+ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE;
+```
+
+- It only adds a column. No todo is deleted or changed; existing todos get `done = false`.
+- `IF NOT EXISTS`: on every later start nothing happens, so the same code runs in a new and in an existing database.
+- In PostgreSQL 11 and newer, a column with a constant default is added without rewriting the table, so it takes a moment even with many rows.
+- `ALTER TABLE` needs a short exclusive lock. It runs in its own transaction with `SET LOCAL lock_timeout = '5s'`: if something holds the table, for example a running `pg_dump` of the backup CronJob, the backend gives up after 5 seconds, stays not Ready and tries again 3 seconds later. Other queries are not stuck behind it.
+- The older backend (exercise 4.4 and before) still works with the new table: it does not read `done`, and new rows get the default `false`. So going back to the old image needs no database change.

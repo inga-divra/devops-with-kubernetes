@@ -28,6 +28,11 @@ const DB_RETRY_MS = 3000
 const READY_TIMEOUT_MS = 2000
 // Probe requests come every few seconds. Only failed ones are logged.
 const PROBE_PATHS = ['/healthz', '/readyz']
+// Exercise 4.5: /todos/<id>. The id part is checked separately, so a wrong
+// id gets a clear 400 instead of 404.
+const TODO_PATH = /^\/todos\/([^/?#]+)$/
+// The id column is SERIAL, a PostgreSQL integer
+const MAX_TODO_ID = 2147483647
 
 // Logs are written as one JSON object per line to stdout (errors to stderr).
 // Kubernetes keeps them, and Alloy sends them to Loki, so they can be searched in
@@ -67,6 +72,24 @@ const initDb = async () => {
       text VARCHAR(${MAX_LENGTH}) NOT NULL
     )
   `)
+  // Exercise 4.5: the done column, added to a table made by an older version.
+  // Only adds: existing todos are kept and get done = false. Nothing happens
+  // when the column is already there, so it is safe on every start.
+  // ALTER TABLE needs a short exclusive lock. If something holds the table
+  // (for example a running pg_dump backup), it waits at most 5 seconds, so
+  // other queries are not queued behind it; then waitForDb tries again.
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query("SET LOCAL lock_timeout = '5s'")
+    await client.query('ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE')
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 // The database may start later than this application, so keep trying.
@@ -122,7 +145,7 @@ const getTodos = async (res) => {
     return
   }
   try {
-    const result = await pool.query('SELECT id, text FROM todos ORDER BY id')
+    const result = await pool.query('SELECT id, text, done FROM todos ORDER BY id')
     sendJson(res, 200, result.rows)
   } catch (error) {
     log('TODOS_LIST_FAILED', { outcome: 'error', status: 503, reason: error.message })
@@ -173,12 +196,72 @@ const createTodo = async (req, res) => {
     return
   }
   try {
-    const result = await pool.query('INSERT INTO todos (text) VALUES ($1) RETURNING id, text', [text])
+    const result = await pool.query('INSERT INTO todos (text) VALUES ($1) RETURNING id, text, done', [text])
     const todo = result.rows[0]
     log('TODO_CREATED', { outcome: 'created', status: 201, id: todo.id, text: todo.text, length: todo.text.length })
     sendJson(res, 201, todo)
   } catch (error) {
     log('TODO_FAILED', { outcome: 'error', status: 503, reason: error.message, text, length: text.length })
+    sendDbError(res)
+  }
+}
+
+// Exercise 4.5: PUT /todos/<id> sets the done field of one todo.
+// The body is {"done": true} or {"done": false}; an empty body means
+// {"done": true}. Sending the same request again gives the same result.
+const rejectUpdate = (res, status, reason, message, fields = {}) => {
+  log('TODO_UPDATE_REJECTED', { outcome: 'rejected', status, reason, ...fields })
+  sendJson(res, status, { error: message })
+}
+
+const updateTodo = async (req, res, idText) => {
+  // A positive whole number that fits the SERIAL (integer) column
+  const id = Number(idText)
+  if (!/^[1-9][0-9]{0,9}$/.test(idText) || id > MAX_TODO_ID) {
+    rejectUpdate(res, 400, 'invalid_id', 'Todo id must be a positive whole number', { id: idText.slice(0, 20) })
+    return
+  }
+
+  let body
+  try {
+    body = await readBody(req)
+  } catch (error) {
+    rejectUpdate(res, 400, 'body_too_large', `Request body must be at most ${MAX_BODY_BYTES} bytes`, { id })
+    return
+  }
+
+  let done = true
+  if (body.trim() !== '') {
+    let data
+    try {
+      data = JSON.parse(body)
+    } catch {
+      rejectUpdate(res, 400, 'invalid_json', 'Request body must be JSON, for example {"done": true}', { id })
+      return
+    }
+    if (typeof data?.done !== 'boolean') {
+      rejectUpdate(res, 400, 'invalid_done', 'Request body must have a "done" boolean, for example {"done": true}', { id })
+      return
+    }
+    done = data.done
+  }
+
+  if (!dbReady) {
+    log('TODO_UPDATE_FAILED', { outcome: 'error', status: 503, reason: 'database_not_ready', id })
+    sendDbError(res)
+    return
+  }
+  try {
+    const result = await pool.query('UPDATE todos SET done = $2 WHERE id = $1 RETURNING id, text, done', [id, done])
+    if (result.rowCount === 0) {
+      rejectUpdate(res, 404, 'not_found', `Todo ${id} does not exist`, { id })
+      return
+    }
+    const todo = result.rows[0]
+    log('TODO_UPDATED', { outcome: 'updated', status: 200, id: todo.id, done: todo.done })
+    sendJson(res, 200, todo)
+  } catch (error) {
+    log('TODO_UPDATE_FAILED', { outcome: 'error', status: 503, reason: error.message, id })
     sendDbError(res)
   }
 }
@@ -232,6 +315,18 @@ const server = http.createServer((req, res) => {
 
   if (req.url === '/todos' && req.method === 'POST') {
     createTodo(req, res)
+    return
+  }
+
+  // Exercise 4.5: /todos/<id>. Only PUT is allowed; the id is checked in updateTodo.
+  const todoPath = req.url.match(TODO_PATH)
+  if (todoPath) {
+    if (req.method === 'PUT') {
+      updateTodo(req, res, todoPath[1])
+    } else {
+      res.setHeader('Allow', 'PUT')
+      sendJson(res, 405, { error: 'Method not allowed, use PUT' })
+    }
     return
   }
 

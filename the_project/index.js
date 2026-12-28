@@ -70,8 +70,22 @@ const renderTodos = (todos) => {
   if (todos.length === 0) {
     return '      <p>No todos yet.</p>'
   }
-  const items = todos.map((todo) => `        <li>${escapeHtml(todo.text)}</li>`).join('\n')
+  const items = todos.map(renderTodo).join('\n')
   return `      <ul>\n${items}\n      </ul>`
+}
+
+// Exercise 4.5: a todo that is not done has a "Mark done" button; a done todo
+// is crossed out and has the label "Done". todo-backend sends the id and the
+// done field; the id is checked again, because it is put into the HTML.
+const renderTodo = (todo) => {
+  const text = `<span class="text">${escapeHtml(todo.text)}</span>`
+  if (todo.done === true) {
+    return `        <li class="done">${text}<span class="status">Done</span></li>`
+  }
+  if (!Number.isSafeInteger(todo.id) || todo.id < 1) {
+    return `        <li>${text}</li>`
+  }
+  return `        <li data-id="${todo.id}">${text}<button type="button" class="mark-done">Mark done</button></li>`
 }
 
 const renderPage = (todos) => `<!DOCTYPE html>
@@ -145,12 +159,49 @@ const renderPage = (todos) => `<!DOCTYPE html>
         text-align: left;
       }
       li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
         margin-bottom: 12px;
         padding: 14px 18px;
         background: #f8f8f8;
         border-left: 4px solid #4caf50;
         border-radius: 4px;
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      }
+      li .text {
+        overflow-wrap: anywhere;
+      }
+      li button.mark-done {
+        flex-shrink: 0;
+        padding: 6px 12px;
+        font-size: 0.85rem;
+        font-weight: 400;
+        background: #2f6fd6;
+      }
+      li button.mark-done:hover {
+        background: #2559ad;
+      }
+      li button.mark-done:disabled {
+        background: #8aa8d8;
+        cursor: wait;
+      }
+      li.done {
+        background: #efefef;
+        border-left-color: #9e9e9e;
+      }
+      li.done .text {
+        color: #777;
+        text-decoration: line-through;
+      }
+      li .status {
+        flex-shrink: 0;
+        font-weight: 600;
+        color: #2e7d32;
+      }
+      p.error {
+        color: #c62828;
       }
       form.break {
         display: block;
@@ -176,9 +227,42 @@ const renderPage = (todos) => `<!DOCTYPE html>
       </form>
 
       <h2>Todos</h2>
+      <p class="error" id="error" hidden></p>
 ${renderTodos(todos)}
 ${renderBreakButton()}
     </main>
+    <script>
+      // Exercise 4.5: "Mark done" sends PUT /todos/<id>. Only after a
+      // successful answer the todo is shown as done; the other todos stay
+      // on the page as they are.
+      const error = document.getElementById('error')
+      document.querySelectorAll('button.mark-done').forEach((button) => {
+        button.addEventListener('click', async () => {
+          const item = button.closest('li')
+          button.disabled = true
+          error.hidden = true
+          try {
+            const response = await fetch('/todos/' + encodeURIComponent(item.dataset.id), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ done: true }),
+            })
+            if (!response.ok) {
+              throw new Error('status ' + response.status)
+            }
+            const status = document.createElement('span')
+            status.className = 'status'
+            status.textContent = 'Done'
+            item.classList.add('done')
+            button.replaceWith(status)
+          } catch (e) {
+            button.disabled = false
+            error.textContent = 'Could not mark the todo as done, try again later.'
+            error.hidden = false
+          }
+        })
+      })
+    </script>
   </body>
 </html>
 `
@@ -262,6 +346,13 @@ const sendHtml = (res, statusCode, html) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   res.setHeader('Cache-Control', 'no-store')
   res.end(html)
+}
+
+const sendJson = (res, statusCode, data) => {
+  res.statusCode = statusCode
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.end(JSON.stringify(data))
 }
 
 const sendText = (res, statusCode, text) => {
@@ -380,6 +471,37 @@ const createTodo = async (req, res) => {
   res.end()
 }
 
+// Exercise 4.5: the "Mark done" button sends PUT /todos/<id> here, and it is
+// forwarded to todo-backend as PUT /todos/<id> with {"done": true}. The id is
+// checked first, so nothing but a number is ever put into the backend URL.
+// The answer of todo-backend (status and JSON) is passed back to the browser.
+const markDone = async (res, idText) => {
+  if (!/^[1-9][0-9]{0,9}$/.test(idText)) {
+    sendJson(res, 400, { error: 'Todo id must be a positive whole number' })
+    return
+  }
+  const url = new URL(`/todos/${idText}`, TODO_BACKEND_URL).href
+  try {
+    const response = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done: true }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    const text = await response.text()
+    if (!response.ok) {
+      console.error(`todo-backend did not mark todo ${idText} as done: ${response.status} ${text}`)
+    }
+    res.statusCode = response.status
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    res.end(text)
+  } catch (error) {
+    console.error(`Could not send PUT ${url}: ${error.message}`)
+    sendJson(res, 503, { error: 'todo-backend is not available, try again later' })
+  }
+}
+
 // The file modification time tells when the image was downloaded.
 const imageAgeMs = () => {
   try {
@@ -466,6 +588,13 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'POST' && req.url === '/todos') {
     createTodo(req, res)
+    return
+  }
+
+  // Exercise 4.5: mark a todo as done
+  const todoPath = req.url.match(/^\/todos\/([^/?#]+)$/)
+  if (req.method === 'PUT' && todoPath) {
+    markDone(res, todoPath[1])
     return
   }
 
