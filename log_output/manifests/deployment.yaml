@@ -29,7 +29,19 @@ spec:
             - name: shared-log
               mountPath: /usr/src/app/files
         - name: log-output-reader
-          image: ingadivra/log-output-reader:2.5
+          image: ingadivra/log-output-reader:4.1
+          # Exercise 4.1: only the reader depends on Ping-pong, so only it has a
+          # readinessProbe. GET /ready asks ping-pong-svc for /pings. The writer
+          # has no dependency and is always Ready, so without the database
+          # the pod is 1/2.
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
           env:
             - name: PORT
               value: "3000"

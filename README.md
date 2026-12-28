@@ -48,6 +48,10 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [3.11.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.11) — The project, step 19
 - [3.12.](https://github.com/inga-divra/devops-with-kubernetes/tree/3.12) — The project, step 20
 
+### Chapter 5
+
+- [4.1.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.1) — Readiness probe
+
 ## Namespaces
 
 | Namespace | Applications |

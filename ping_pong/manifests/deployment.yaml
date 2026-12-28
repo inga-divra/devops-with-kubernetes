@@ -15,7 +15,17 @@ spec:
     spec:
       containers:
         - name: ping-pong
-          image: ingadivra/ping-pong:2.7
+          image: ingadivra/ping-pong:4.1
+          # Exercise 4.1: Ready only when PostgreSQL answers (GET /ready runs
+          # SELECT 1). Not Ready pods get no traffic from ping-pong-svc.
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
           env:
             - name: PORT
               value: "3000"

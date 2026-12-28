@@ -2,9 +2,10 @@
 
 Ping-pong application for the University of Helsinki DevOps with Kubernetes course.
 
-The current code (image `3.4`, exercise 3.4):
+The current code (image `4.1`, exercise 4.1):
 
-- `GET /` responds with `pong 0`, then `pong 1`, `pong 2` and so on. Clients use `/pingpong`: the GKE HTTPRoute rewrites `/pingpong` to `/`.
+- `GET /` responds with `pong 0`, then `pong 1`, `pong 2` and so on. In GKE, clients use `/pingpong` and the HTTPRoute rewrites it to `/`. `GET /pingpong` gives the same answer, for the local k3d Ingress, which does not rewrite.
+- `GET /ready` responds with `200 ready` only when the database is set up and answers `SELECT 1` within 2 seconds, otherwise `503`. It is the readinessProbe of the Deployment and does not change the counter.
 - `GET /healthz` responds with `200 ok`. It is the health check of the GKE load balancer. It does not use the database and does not change the counter.
 - `GET /pings` responds with the current number of pongs as plain text, for example `3`. It does not change the counter. The Log output application uses this endpoint.
 - Other paths return `404`.
@@ -13,10 +14,11 @@ Older images, used by the manifests of earlier exercises:
 
 | Image | Counter | Health check path | Used by |
 | --- | --- | --- | --- |
-| `2.7` | `GET /pingpong` | none | k3d (`manifests`) |
+| `2.7` | `GET /pingpong` | none | k3d (`manifests`) until exercise 4.1 |
 | `3.1` | `GET /pingpong` | none | exercise 3.1 (`manifests-gke`) |
 | `3.2` | `GET /pingpong` | `GET /` → `200 ok` | exercises 3.2 and 3.3 (`manifests-gke-ingress`) |
 | `3.4` | `GET /` | `GET /healthz` → `200 ok` | exercise 3.4 (`manifests-gke-rewrite`) |
+| `4.1` | `GET /` and `GET /pingpong` | `GET /healthz` → `200 ok`, readiness `GET /ready` | k3d (`manifests`) from exercise 4.1 |
 
 ## PostgreSQL counter
 
@@ -213,3 +215,24 @@ Ping-pong serves the counter at `/`. The public address is still `/pingpong`: th
 - [manifests-gke-rewrite/deployment.yaml](manifests-gke-rewrite/deployment.yaml): the Deployment with image `3.4`.
 - [manifests-gke-rewrite/healthcheckpolicy.yaml](manifests-gke-rewrite/healthcheckpolicy.yaml): the load balancer checks Ping-pong with `GET /healthz`. Without it, the default health check `GET /` would increase the counter every few seconds.
 - The Service ([manifests-gke-gateway/service.yaml](manifests-gke-gateway/service.yaml)) and PostgreSQL ([manifests-gke/postgres.yaml](manifests-gke/postgres.yaml)) are the same as in exercise 3.3.
+
+## Readiness probe (exercise 4.1)
+
+Ping-pong is Ready only when it has a working connection to PostgreSQL. The Deployment in [manifests/deployment.yaml](manifests/deployment.yaml) (image `4.1`) has:
+
+```yaml
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 3000
+  initialDelaySeconds: 3
+  periodSeconds: 5
+  timeoutSeconds: 4
+  failureThreshold: 2
+```
+
+`GET /ready` returns `200` only after the table has been created and when `SELECT 1` succeeds right now, so it checks the real database, not only that the process runs. Without the database the pod is `Running` but `0/1` Ready, and `ping-pong-svc` sends it no traffic. When PostgreSQL starts, the next probe succeeds and the pod becomes `1/1` by itself; the app keeps trying to connect, so it does not have to be restarted. If the database goes away later, the pod becomes `0/1` again after two failed probes (about 10 seconds).
+
+`GET /healthz` is not changed: it stays `200` for the GKE load balancer of exercise 3.4.
+
+Log output uses Ping-pong, so it has its own readinessProbe: see [../log_output/README.md](../log_output/README.md#readiness-probe-exercise-41). The test of both applications is described there.

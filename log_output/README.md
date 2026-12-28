@@ -5,7 +5,7 @@ Log output application for the University of Helsinki DevOps with Kubernetes cou
 The application runs as one Pod with two containers:
 
 - **writer** (`writer.js`, image `ingadivra/log-output-writer:1.10`) generates a random UUID on startup. Every 5 seconds it writes the current timestamp together with the same UUID to `/usr/src/app/files/output.txt`.
-- **reader** (`reader.js`, image `ingadivra/log-output-reader:2.5`) is an HTTP server. `GET /` returns plain text: the content of `information.txt` and the `MESSAGE` environment variable from a ConfigMap, the line from `output.txt` and the number of pongs from the Ping-pong application, for example:
+- **reader** (`reader.js`, image `ingadivra/log-output-reader:4.1`) is an HTTP server. `GET /` returns plain text: the content of `information.txt` and the `MESSAGE` environment variable from a ConfigMap, the line from `output.txt` and the number of pongs from the Ping-pong application, for example:
 
 ```text
 file content: this text is from file
@@ -133,3 +133,113 @@ In exercise 3.3, the Ingress is replaced with the Gateway API. The manifests and
 In exercise 3.4, Ping-pong serves its counter at `/`, and the HTTPRoute rewrites the public path `/pingpong` to `/`. The manifests and step-by-step instructions are in [manifests-gke-rewrite](manifests-gke-rewrite/README.md).
 
 Log output itself does not change: the same code, images (`3.2`), ConfigMap, Deployment and Service as in exercise 3.3. `/` still goes to Log output, and it still reads the counter from `http://ping-pong-svc:2346/pings`.
+
+## Readiness probe (exercise 4.1)
+
+Log output is Ready only when it can get data from Ping-pong. Of its two containers only the **reader** uses Ping-pong (it asks `PINGPONG_URL` for the number of pongs), so only the reader has a readinessProbe ([manifests/deployment.yaml](manifests/deployment.yaml), image `ingadivra/log-output-reader:4.1`):
+
+```yaml
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 3000
+  initialDelaySeconds: 3
+  periodSeconds: 5
+  timeoutSeconds: 4
+  failureThreshold: 2
+```
+
+`GET /ready` asks `http://ping-pong-svc:2346/pings` and returns `200` only if Ping-pong answers with `200`, otherwise `503`. `/pings` does not change the counter. `ping-pong-svc` only sends traffic to Ready Ping-pong pods, and Ping-pong is Ready only with a working database (see [../ping_pong/README.md](../ping_pong/README.md#readiness-probe-exercise-41)), so the chain is: no database → Ping-pong `0/1` → reader not Ready → Log output `1/2`. The writer has no dependency and no probe, so it is always Ready.
+
+### Test (local k3d cluster)
+
+The test uses the `exercises` namespace of the local k3d cluster. It does not touch the `project` namespace, and the PostgreSQL data is kept: the StatefulSet is only scaled to 0, which keeps its PersistentVolumeClaim `postgres-data-postgres-0`.
+
+1. Start the cluster and look at what is there:
+
+   ```bash
+   k3d cluster start k3s-default
+   K3D=k3d-k3s-default
+   kubectl --context "$K3D" get pods,statefulset,pvc,secret -n exercises
+   ```
+
+2. Build and push the two new images (the writer is not changed):
+
+   ```bash
+   docker buildx build --platform linux/amd64,linux/arm64 \
+     -t ingadivra/ping-pong:4.1 --push ping_pong
+   docker buildx build --platform linux/amd64,linux/arm64 \
+     -f log_output/Dockerfile.reader -t ingadivra/log-output-reader:4.1 --push log_output
+   ```
+
+3. Deploy the new versions while the database is running, and wait until the old pods are replaced. (If they were deployed without the database, the Deployments would keep the old pods, which have no probe, until the new ones become Ready.)
+
+   ```bash
+   kubectl --context "$K3D" apply -f ping_pong/manifests/deployment.yaml -f ping_pong/manifests/service.yaml
+   kubectl --context "$K3D" apply -f log_output/manifests/configmap.yaml \
+     -f log_output/manifests/deployment.yaml -f log_output/manifests/service.yaml
+   kubectl --context "$K3D" rollout status deployment/ping-pong -n exercises
+   kubectl --context "$K3D" rollout status deployment/log-output -n exercises
+   kubectl --context "$K3D" get po -n exercises     # ping-pong 1/1, log-output 2/2
+   ```
+
+   If the StatefulSet `postgres` does not exist in the cluster yet, skip the database here: apply only the two applications, as the exercise says, and continue at step 4.
+
+4. Everything but the database: stop PostgreSQL. The data stays on its volume.
+
+   ```bash
+   kubectl --context "$K3D" scale statefulset postgres -n exercises --replicas=0
+   kubectl --context "$K3D" get po -n exercises -w
+   ```
+
+   After about 10 seconds:
+
+   ```text
+   NAME                          READY   STATUS    RESTARTS   AGE
+   log-output-...                1/2     Running   0          ...
+   ping-pong-...                 0/1     Running   0          ...
+   ```
+
+   The reason is shown in the events (stop `-w` with Ctrl+C first):
+
+   ```bash
+   kubectl --context "$K3D" describe pod -l app=ping-pong -n exercises | grep -i readiness
+   kubectl --context "$K3D" describe pod -l app=log-output -n exercises | grep -i readiness
+   ```
+
+   To also see a fresh start without a database, delete the two pods; the new ones start `0/1` and `1/2` and stay so:
+
+   ```bash
+   kubectl --context "$K3D" delete pod -l 'app in (ping-pong,log-output)' -n exercises
+   ```
+
+5. Add the database:
+
+   ```bash
+   kubectl --context "$K3D" scale statefulset postgres -n exercises --replicas=1
+   # or, if it was never created (the Secret postgres-secret must exist, see ../ping_pong/README.md):
+   # kubectl --context "$K3D" apply -f ping_pong/manifests/postgres.yaml
+   kubectl --context "$K3D" get po -n exercises -w
+   ```
+
+   Without any restart, Ping-pong becomes `1/1` and Log output `2/2` (and `postgres-0` `1/1`).
+
+6. Check the applications and that the counter continues from the old value:
+
+   ```bash
+   kubectl --context "$K3D" port-forward -n exercises svc/log-output-svc 2345:2345
+   # in another terminal:
+   curl http://localhost:2345/
+   ```
+
+### Rollback
+
+To go back to the previous versions (no probes):
+
+```bash
+kubectl --context "$K3D" rollout undo deployment/ping-pong -n exercises
+kubectl --context "$K3D" rollout undo deployment/log-output -n exercises
+kubectl --context "$K3D" scale statefulset postgres -n exercises --replicas=1
+```
+
+The database volume is never deleted by these steps, so the counter is kept.

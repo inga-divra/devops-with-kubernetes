@@ -33,7 +33,31 @@ const fetchPingPongs = async () => {
   }
 }
 
+// Readiness (exercise 4.1): ready only when Ping-pong returns the number of
+// pongs. ping-pong-svc only sends traffic to Ready Ping-pong pods, and Ping-pong
+// is Ready only with a working database. /pings does not change the counter.
+const checkReady = async (res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  try {
+    const response = await fetch(PINGPONG_URL, { signal: AbortSignal.timeout(2000) })
+    if (!response.ok) {
+      throw new Error(`status ${response.status}`)
+    }
+    res.statusCode = 200
+    res.end('ready')
+  } catch (err) {
+    res.statusCode = 503
+    res.end(`not ready: no data from ${PINGPONG_URL} (${err.message})`)
+  }
+}
+
 const server = http.createServer((req, res) => {
+  // readinessProbe of the reader container (exercise 4.1)
+  if (req.method === 'GET' && req.url === '/ready') {
+    checkReady(res)
+    return
+  }
+
   if (req.method === 'GET' && req.url === '/') {
     fs.readFile(FILE_PATH, 'utf8', async (err, content) => {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8')

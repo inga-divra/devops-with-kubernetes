@@ -106,10 +106,33 @@ const handle = async (res, action) => {
   }
 }
 
+// Readiness (exercise 4.1): ready only when the database is set up and answers
+// a query right now. If the database goes away, the pod stops being Ready and
+// Kubernetes removes it from ping-pong-svc until the database is back.
+const READY_TIMEOUT_MS = 2000
+const checkReady = async (res) => {
+  if (!dbReady) {
+    sendText(res, 503, 'not ready: database not set up yet')
+    return
+  }
+  try {
+    await Promise.race([
+      pool.query('SELECT 1'),
+      new Promise((resolve, reject) =>
+        setTimeout(() => reject(new Error('timeout')), READY_TIMEOUT_MS)
+      ),
+    ])
+    sendText(res, 200, 'ready')
+  } catch (error) {
+    sendText(res, 503, `not ready: ${error.message}`)
+  }
+}
+
 const server = http.createServer((req, res) => {
-  // Since exercise 3.4 the counter is at /. Clients still use /pingpong:
-  // the HTTPRoute rewrites /pingpong to / before the request reaches the app.
-  if (req.method === 'GET' && req.url === '/') {
+  // Since exercise 3.4 the counter is at /: in GKE the HTTPRoute rewrites
+  // /pingpong to /. The local k3d Ingress does not rewrite, so /pingpong is
+  // also accepted (exercise 4.1).
+  if (req.method === 'GET' && (req.url === '/' || req.url === '/pingpong')) {
     handle(res, async () => `pong ${await nextPong()}`)
     return
   }
@@ -118,6 +141,13 @@ const server = http.createServer((req, res) => {
   // the database and does not change the counter.
   if (req.method === 'GET' && req.url === '/healthz') {
     sendText(res, 200, 'ok')
+    return
+  }
+
+  // readinessProbe of the Deployment (exercise 4.1). Uses the database, but
+  // does not change the counter.
+  if (req.method === 'GET' && req.url === '/ready') {
+    checkReady(res)
     return
   }
 
