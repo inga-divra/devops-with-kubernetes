@@ -53,6 +53,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [4.1.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.1) — Readiness probe
 - [4.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.2) — The project, step 21
 - [4.3.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.3) — Prometheus
+- [4.4.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.4) — Your canary
 
 ## Namespaces
 
@@ -61,6 +62,9 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 | `exercises` | Log output (`log_output`), Ping-pong (`ping_pong`) and its PostgreSQL StatefulSet `postgres` (Secret `postgres-secret` is created by hand) |
 | `project` | The project (`the_project`, `todo_backend`), its PersistentVolumeClaim `the-project-claim` and the todo PostgreSQL StatefulSet `todo-postgres` (Secret `todo-postgres-secret` is created by hand) and the CronJob `todo-cronjob` (`todo_cronjob`) |
 | `monitoring` | Prometheus, Loki, Alloy and Grafana installed with Helm, values files in [monitoring](monitoring) |
+| `argo-rollouts` | The Argo Rollouts controller (from exercise 4.4), see [ping_pong](ping_pong/README.md#install-argo-rollouts) |
+
+From exercise 4.4, Ping-pong in k3d is an Argo Rollouts `Rollout` with a canary update. An `AnalysisTemplate` follows the CPU usage of the namespace `exercises` in Prometheus and aborts the update when it is too high, see [ping_pong](ping_pong/README.md#canary-update-with-cpu-analysis-exercise-44).
 
 The namespace manifests are in [namespaces](namespaces). Create a namespace before applying the manifests of its applications:
 

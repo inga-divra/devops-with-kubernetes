@@ -1,13 +1,31 @@
-apiVersion: apps/v1
-kind: Deployment
+# Exercise 4.4: Ping-pong is an Argo Rollouts canary instead of a Deployment.
+# The pod template is the same as in the Deployment of exercise 4.1
+# (image, env, Secret, readinessProbe). Do not run this Rollout together
+# with the old Deployment "ping-pong": both would select app=ping-pong.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: ping-pong
   namespace: exercises
 spec:
-  replicas: 1
+  # Two replicas, so during the canary one pod runs the old revision and
+  # one the new revision. The counter is updated atomically in PostgreSQL.
+  replicas: 2
+  revisionHistoryLimit: 3
   selector:
     matchLabels:
       app: ping-pong
+  strategy:
+    canary:
+      steps:
+        # One of the two pods gets the new revision. ping-pong-svc sends
+        # traffic to both pods.
+        - setWeight: 50
+        # CPU analysis for 5 minutes. If it fails, the update is aborted.
+        - analysis:
+            templates:
+              - templateName: cpu-usage
+        # After the steps, the new revision gets all replicas.
   template:
     metadata:
       labels:

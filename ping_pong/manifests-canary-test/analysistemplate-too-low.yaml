@@ -1,0 +1,35 @@
+# Exercise 4.4 test only: the same AnalysisTemplate "cpu-usage" with a
+# threshold that is far too low (0.0001 cores). Even the idle namespace
+# uses more, so every update must fail its analysis and be aborted.
+#
+# Applying this file replaces the normal template in the cluster. Put the
+# normal one back after the test:
+#   kubectl apply -f ping_pong/manifests/analysistemplate.yaml
+#
+# It is in its own directory, so "kubectl apply -f ping_pong/manifests"
+# never applies it.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: cpu-usage
+  namespace: exercises
+spec:
+  metrics:
+    - name: namespace-cpu-usage
+      initialDelay: 1m
+      interval: 1m
+      count: 5
+      # Deliberately too low: 0.0001 CPU cores.
+      successCondition: "!isNaN(result) && result < 0.0001"
+      failureCondition: "isNaN(result) || result >= 0.0001"
+      failureLimit: 0
+      consecutiveErrorLimit: 0
+      provider:
+        prometheus:
+          address: http://prom-prometheus-server.monitoring.svc.cluster.local:80
+          query: |
+            scalar(
+              sum(
+                rate(container_cpu_usage_seconds_total{namespace="exercises", container!="", container!="POD"}[5m])
+              )
+            )

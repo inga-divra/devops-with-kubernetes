@@ -1,0 +1,46 @@
+# Exercise 4.4: the canary analysis of the Ping-pong Rollout.
+#
+# Measures the CPU usage of all containers in the namespace "exercises"
+# (Ping-pong, Log output and PostgreSQL), as a 5-minute rate, in CPU cores.
+# The value is checked once a minute for 5 minutes after the canary pod is
+# up. One value at or above the threshold, or no data, fails the analysis,
+# and the Rollout aborts the update: the canary is scaled down and the old
+# (stable) revision keeps serving.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: cpu-usage
+  namespace: exercises
+spec:
+  metrics:
+    - name: namespace-cpu-usage
+      # First measurement 1 minute after the analysis starts, then every
+      # minute: 5 measurements cover the first 5 minutes of the canary.
+      initialDelay: 1m
+      interval: 1m
+      count: 5
+      # Hardcoded threshold: 0.1 CPU cores (100m). The namespace normally
+      # uses about 0.006 cores.
+      # scalar() turns the one-element result into a number. When there is
+      # no data, scalar() returns NaN: that is a failure too.
+      successCondition: "!isNaN(result) && result < 0.1"
+      failureCondition: "isNaN(result) || result >= 0.1"
+      # The first failed measurement fails the AnalysisRun.
+      failureLimit: 0
+      # The first query error (for example Prometheus is not reachable)
+      # makes the AnalysisRun Error, which also aborts the update.
+      consecutiveErrorLimit: 0
+      provider:
+        prometheus:
+          # Prometheus Helm release "prom" in the namespace "monitoring"
+          # (Service prom-prometheus-server, port 80).
+          address: http://prom-prometheus-server.monitoring.svc.cluster.local:80
+          # container!="" drops the pod-level cgroup series and
+          # container!="POD" the pause container, so every container is
+          # counted once.
+          query: |
+            scalar(
+              sum(
+                rate(container_cpu_usage_seconds_total{namespace="exercises", container!="", container!="POD"}[5m])
+              )
+            )
