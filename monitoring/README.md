@@ -98,3 +98,30 @@ How to find the todo-backend logs is described in [todo_backend/README.md](../to
 - The stack adds many pods (Prometheus server, node exporter on every node, kube-state-metrics, Loki, Alloy, Grafana). Docker Desktop needs enough memory for the k3d cluster, about 6–8 GB.
 - `useTestSchema: true`, filesystem storage, one replica and the password `admin` are only for learning, not for production.
 - The installation adds custom resource definitions. `helm delete <release> --namespace monitoring` removes a release, but the custom resource definitions stay. They do no harm.
+
+## Exercise 4.3 — Prometheus query
+
+Prometheus is installed with Helm as above, in the namespace `monitoring` of the local k3d cluster. The GUI is opened with a port-forward through the Service `prom-prometheus-server` (port 80 of the Service, 9090 in the pod):
+
+```bash
+kubectl -n monitoring get svc
+kubectl port-forward svc/prom-prometheus-server -n monitoring 9090:80
+```
+
+Then http://localhost:9090 → **Query**. The number of pods created by StatefulSets in the namespace of the monitoring stack:
+
+```promql
+count(kube_pod_info{namespace="monitoring", created_by_kind="StatefulSet"})
+```
+
+In the setup of the exercise text, where the namespace is called `prometheus`, the same query is:
+
+```promql
+count(kube_pod_info{namespace="prometheus", created_by_kind="StatefulSet"})
+```
+
+`kube_pod_info` comes from kube-state-metrics and has one series per pod, with the labels `namespace` and `created_by_kind` (the kind of the pod's owner: `ReplicaSet`, `DaemonSet`, `StatefulSet`, `Job` ...). The filter keeps the StatefulSet pods of the namespace, and `count` counts the series. Without `count`, the query lists the pods themselves.
+
+Result here: **2**, the StatefulSet pods of Loki. The course example gets 3, because its stack is a little different: `prom-values.yaml` turns off the Alertmanager (a StatefulSet in the Prometheus chart) and `loki-values.yaml` turns off the Loki chunks cache (see [Notes](#notes)).
+
+![Prometheus: count of the StatefulSet pods in the namespace monitoring is 2](images/exercise-4.3-prometheus.png)
