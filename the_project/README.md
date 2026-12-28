@@ -41,13 +41,15 @@ The todos are stored in the separate [todo-backend](../todo_backend) application
 Below the image the page has:
 
 - a form with an input field for a new todo and a `Send` button. The input accepts at most 140 characters (`maxlength="140"`) and must not be empty (`required`).
-- the list of todos from todo-backend.
+- the list of todos from todo-backend. A todo that is not done has a blue **Mark done** button. A done todo is crossed out, grey, and shows **Done** (exercise 4.5).
 
 How the parts work together:
 
 1. On `GET /` the server gets the list from todo-backend with `GET http://todo-backend-svc:2347/todos` and renders it into the HTML page. Todo text is HTML-escaped.
 2. The form sends `POST /todos` to this server. The server forwards the todo to todo-backend as JSON (`POST http://todo-backend-svc:2347/todos` with `{"text": "..."}`) and redirects the browser back to `/`.
 3. The browser loads `/` again and shows the new list.
+4. **Mark done** (exercise 4.5): a small script in the page sends `PUT /todos/<id>` with `{"done": true}` to this server. The server checks that the id is a positive whole number (otherwise `400`) and forwards the request to todo-backend: `PUT http://todo-backend-svc:2347/todos/<id>`. The status and the JSON answer of todo-backend (`200`, `404`, ...) are passed back; if todo-backend does not answer, the answer is `503`.
+5. After a `200`, the script crosses the todo out and replaces the button with **Done**. The rest of the list stays as it is, nothing is reloaded. If the request fails, the todo stays as it was, the button can be pressed again and the page shows `Could not mark the todo as done, try again later.`
 
 `todo-backend-svc` is the Kubernetes Service of todo-backend. The cluster DNS resolves this name, so the browser never talks to todo-backend directly. The address comes from the `TODO_BACKEND_URL` environment variable (ConfigMap `the-project-config`).
 

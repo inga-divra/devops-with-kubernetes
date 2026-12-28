@@ -1160,3 +1160,83 @@ kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project
 ```
 
 The database, its Secret, the PersistentVolumeClaims and the backups are not affected by a rollback.
+
+## The done field (exercise 4.5)
+
+A todo can now be marked as done. Every todo has a `done` field (`false` for a new todo), and `PUT /todos/<id>` sets it:
+
+- **todo-backend**: `PUT /todos/<id>` with `{"done": true}` saves the field in PostgreSQL and answers `200` with the todo. Repeating the request gives the same result. A wrong id or body gives `400`, an unknown id `404`. `GET /todos` and `POST /todos` also return `done`. Details in [../todo_backend/README.md](../todo_backend/README.md#the-done-field-exercise-45).
+- **the-project**: a todo that is not done has a **Mark done** button; a done todo is crossed out and shows **Done**. The button sends `PUT /todos/<id>` to the frontend, which forwards it to todo-backend; after a `200` only that todo changes on the page. Details in [../the_project/README.md](../the_project/README.md#todos).
+- **Database**: on start todo-backend adds the column to the existing table: `ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE`, with a 5-second `lock_timeout`. Existing todos are kept and are not done.
+
+Not changed: the manifests, the Kustomization, the workflow, PostgreSQL and its Secret, both PersistentVolumeClaims, the CronJobs and the backup, the resources and the health probes of exercise 4.2. The break button stays off in `main`.
+
+### Migration risks
+
+| Risk | Why it is safe |
+| --- | --- |
+| Existing todos are lost or changed | The migration only adds a column. `IF NOT EXISTS` makes it do nothing on later starts. |
+| A long lock on the table | PostgreSQL 17 adds a column with a constant default without rewriting the table. `ALTER TABLE` waits for its lock at most 5 seconds (`lock_timeout`), so other queries are not stuck behind it; then todo-backend stays not Ready and tries again in 3 seconds. The daily backup (`pg_dump`, 02:00 UTC) is the only other long reader: do not deploy at that time. |
+| Old and new pods at the same time | During the rolling update of todo-backend the old pod keeps working with the new column (it does not read it). For a moment a new frontend can talk to the old backend: the todos are shown without **Done**, and **Mark done** answers an error until the new backend is Ready. |
+| Rollback | The old images work with the new column, so a rollback needs no database change. The column stays; it can be removed later by hand if really needed. |
+| Backup and restore | `pg_dump` includes the new column. An older dump without it can still be restored: todo-backend adds the column again on start. |
+| PUT from other websites | `PUT` is not a "simple" request, so a browser on another site must first ask with a CORS preflight, and the app allows none. |
+
+### Deploy and test
+
+The change is tested first in a branch environment (exercise 3.7). To test the migration on a table **with old data**, the branch is first deployed with the old code, then with the new one:
+
+1. In GitHub Desktop create the branch `ex-4-5` from `main` (bring the changes along, do not commit yet) and **Publish branch**. The branch has no new commit yet, so it runs the old code. If no **Deploy the project to GKE** run starts by itself, start it by hand: **Actions → Deploy the project to GKE → Run workflow**, branch `ex-4-5`. Its summary shows `http://BRANCH_IP/`.
+2. Open `http://BRANCH_IP/` and add two todos, for example `old todo 1` and `old todo 2`.
+3. Commit the exercise 4.5 changes to `ex-4-5` and push. The workflow deploys the new images into the same namespace with the same database.
+4. Test with `NS=ex-4-5` as below.
+5. Merge `ex-4-5` into `main` and push `main` (not at 02:00 UTC). Check `main` with `NS=project`: the old todos are there, not done, and **Mark done** works. Then delete the branch `ex-4-5` on GitHub; the workflow of exercise 3.8 deletes its namespace.
+
+```bash
+GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
+NS=ex-4-5        # project for the check of main
+IP=$(kubectl --context "$GKE_CTX" get svc the-project-svc -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+# 1. Everything is Ready, the migration ran
+kubectl --context "$GKE_CTX" get pods,pvc -n "$NS"
+kubectl --context "$GKE_CTX" logs deployment/todo-backend -n "$NS" | grep -E "DB_CONNECTED|DB_UNAVAILABLE"
+kubectl --context "$GKE_CTX" exec -n "$NS" todo-postgres-0 -- sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d todos" -c "SELECT id, text, done FROM todos ORDER BY id;"'
+curl -i "http://$IP/healthz"
+curl -i "http://$IP/readyz"
+```
+
+`\d todos` shows `done | boolean | not null | false`, and the old todos have `done = f`.
+
+```bash
+# 2. Mark a todo as done through the frontend, twice (the same answer), and the errors
+ID=$(kubectl --context "$GKE_CTX" exec -n "$NS" todo-postgres-0 -- sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT min(id) FROM todos WHERE NOT done;"')
+curl -i -X PUT -H 'Content-Type: application/json' -d '{"done": true}' "http://$IP/todos/$ID"     # 200, "done":true
+curl -i -X PUT -H 'Content-Type: application/json' -d '{"done": true}' "http://$IP/todos/$ID"     # 200 again
+curl -i -X PUT -H 'Content-Type: application/json' -d '{"done": true}' "http://$IP/todos/999999"  # 404
+curl -i -X PUT -H 'Content-Type: application/json' -d '{"done": true}' "http://$IP/todos/abc"     # 400
+
+# 3. The log of todo-backend
+kubectl --context "$GKE_CTX" logs deployment/todo-backend -n "$NS" | grep -E "TODO_UPDATE"
+```
+
+In the browser: a new todo has **Mark done**; after a click it is crossed out with **Done**, without a reload, and the other todos stay. After a reload it is still done.
+
+In `main` also check that the break button is still off:
+
+```bash
+curl -s "http://$IP/" | grep -c "break the app"     # 0
+curl -i -X POST "http://$IP/break"                  # 404
+```
+
+### Rollback
+
+In GitHub Desktop: **History → the commit of exercise 4.5 → Revert changes in commit**, then push `main`. Quick rollback before that:
+
+```bash
+kubectl --context "$GKE_CTX" rollout undo deployment/the-project -n project
+kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project
+```
+
+The old images work with the new column, so the database is not changed back. The `done` values stay in the table and are shown again after a new deployment of exercise 4.5.
