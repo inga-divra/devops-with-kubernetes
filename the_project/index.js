@@ -219,6 +219,7 @@ const renderPage = (todos) => `<!DOCTYPE html>
   <body>
     <main>
       <h1>Todo App</h1>
+      <p><small>Deployed by Argo CD from main (exercise 4.8)</small></p>
       <img src="/image" alt="Random image">
 
       <form method="POST" action="/todos">
