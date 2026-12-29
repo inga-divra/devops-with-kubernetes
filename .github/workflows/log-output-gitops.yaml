@@ -1,0 +1,135 @@
+# Exercise 4.7: GitOps for the Log output application.
+#
+# A push to main that changes the code of Log output
+#   1. builds the writer and reader images for linux/amd64 and linux/arm64
+#      (k3d on an Apple Silicon Mac is arm64) and pushes them to Docker Hub,
+#      tagged with the commit SHA,
+#   2. writes the new tags into log_output/manifests/kustomization.yaml and
+#      commits that to main as github-actions[bot].
+# Argo CD in the k3d cluster watches log_output/manifests on main and deploys
+# the change by itself. This workflow never talks to a cluster.
+# A commit that only changes log_output/manifests is deployed by Argo CD
+# directly, without this workflow.
+#
+# No endless loop of commits:
+#   - the commit of step 2 is pushed with GITHUB_TOKEN, and GitHub starts no
+#     workflow for a push made with GITHUB_TOKEN;
+#   - it changes only log_output/manifests/kustomization.yaml, which is not in
+#     the paths below;
+#   - its message ends with [skip ci].
+#
+# Setup: repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub
+# access token with Read & Write). See log_output/README.md, "GitOps with
+# Argo CD (exercise 4.7)".
+name: Log output GitOps
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'log_output/reader.js'
+      - 'log_output/writer.js'
+      - 'log_output/Dockerfile.reader'
+      - 'log_output/Dockerfile.writer'
+      - '.github/workflows/log-output-gitops.yaml'
+  # Build again by hand, for example after a failed run
+  workflow_dispatch:
+
+# contents: write lets the job push the commit of the new image tags
+permissions:
+  contents: write
+
+# One run at a time; a new run waits, so two runs never push at the same time
+concurrency:
+  group: log-output-gitops
+  cancel-in-progress: false
+
+env:
+  WRITER_IMAGE: ingadivra/log-output-writer
+  READER_IMAGE: ingadivra/log-output-reader
+  MANIFESTS: log_output/manifests
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-update-manifests:
+    name: Build images and update the manifests
+    # Argo CD follows main only; a run started by hand on another branch is skipped
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      # Full history, so the rebase before the push always finds the base
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # QEMU builds the image for the other architecture
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push the writer
+        uses: docker/build-push-action@v7
+        with:
+          context: log_output
+          file: log_output/Dockerfile.writer
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.WRITER_IMAGE }}:${{ github.sha }}
+
+      - name: Build and push the reader
+        uses: docker/build-push-action@v7
+        with:
+          context: log_output
+          file: log_output/Dockerfile.reader
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.READER_IMAGE }}:${{ github.sha }}
+
+      - name: Set up Kustomize
+        uses: imranismail/setup-kustomize@v3
+
+      # Changes only the two newTag lines of kustomization.yaml
+      - name: Set the new image tags
+        working-directory: ${{ env.MANIFESTS }}
+        run: |
+          kustomize edit set image \
+            "$WRITER_IMAGE:$GITHUB_SHA" \
+            "$READER_IMAGE:$GITHUB_SHA"
+          kustomize build . > /dev/null
+          git diff -- kustomization.yaml
+
+      - name: Commit and push the new tags
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$MANIFESTS/kustomization.yaml"
+          if git diff --cached --quiet; then
+            echo "The tags are already ${GITHUB_SHA}, nothing to commit"
+            exit 0
+          fi
+          git commit -m "Update Log output images to ${GITHUB_SHA::7} [skip ci]"
+          # main may have moved on while the images were built: rebase onto it
+          for attempt in 1 2 3; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              echo "Pushed: Log output images ${GITHUB_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push failed (attempt $attempt), trying again"
+            sleep 5
+          done
+          echo "::error::could not push the new image tags to main"
+          exit 1

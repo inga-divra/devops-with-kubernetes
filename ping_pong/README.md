@@ -142,7 +142,7 @@ Run these commands from the repository root.
 
    ```bash
    kubectl apply -f ping_pong/manifests
-   kubectl apply -f log_output/manifests
+   kubectl apply -k log_output/manifests   # -k: a Kustomization from exercise 4.7; with Argo CD, Argo CD applies it
    kubectl get rollout,pods,svc,ing -n exercises
    kubectl logs -n exercises -l app=ping-pong
    ```

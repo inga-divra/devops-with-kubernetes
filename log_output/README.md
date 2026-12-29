@@ -73,10 +73,10 @@ The k3d cluster must be created with the load balancer port mapping `-p 8081:80@
 k3d cluster create -p 8081:80@loadbalancer --agents 2
 ```
 
-Deploy the ConfigMap, the Deployment, the Service and the Ingress. `kubectl apply -f manifests` applies the files in alphabetical order, so `configmap.yaml` is created before the Deployment that uses it:
+Deploy the ConfigMap, the Deployment, the Service and the Ingress. From exercise 4.7 the directory is a Kustomization (`kustomization.yaml` sets the image tags), so it is applied with `-k`; `-f` would try to apply `kustomization.yaml` as a resource and use the old tags of `deployment.yaml`. When Argo CD manages Log output, it does this itself, see [GitOps with Argo CD](#gitops-with-argo-cd-exercise-47):
 
 ```bash
-kubectl apply -f manifests
+kubectl apply -k manifests
 ```
 
 Check the pod, the service and the ingress. The pod should show `2/2` ready containers:
@@ -243,3 +243,107 @@ kubectl --context "$K3D" scale statefulset postgres -n exercises --replicas=1
 ```
 
 The database volume is never deleted by these steps, so the counter is kept.
+
+## GitOps with Argo CD (exercise 4.7)
+
+From exercise 4.7, Log output in the local k3d cluster is updated by a commit to the repository, without `kubectl apply`:
+
+```text
+commit to log_output/*.js or Dockerfile.* on main
+  └─> GitHub Actions (.github/workflows/log-output-gitops.yaml):
+        build writer + reader for amd64 and arm64 → Docker Hub, tag = commit SHA
+        → "kustomize edit set image" → commit of log_output/manifests/kustomization.yaml to main (github-actions[bot])
+commit to log_output/manifests/** on main (by a person or by the workflow)
+  └─> Argo CD in k3d sees it within about 3 minutes → syncs the namespace exercises
+```
+
+| File | Purpose |
+| --- | --- |
+| [manifests/kustomization.yaml](manifests/kustomization.yaml) | The four manifests and the image tags. The only file the workflow changes |
+| [../.github/workflows/log-output-gitops.yaml](../.github/workflows/log-output-gitops.yaml) | Builds the images and writes their tags. It never talks to a cluster |
+| [argocd/application.yaml](argocd/application.yaml) | The Argo CD `Application` `log-output`: `log_output/manifests` on `main` → namespace `exercises`, automatic sync with `prune` and `selfHeal`. Applied once by hand |
+
+Only Log output moves to GitOps. Ping-pong (an Argo Rollouts `Rollout`, exercise 4.4), its PostgreSQL and the GKE project are not changed.
+
+**The shared Ingress.** `log-output-ingress` (in `manifests/ingress.yaml`) also has the route `/pingpong` → `ping-pong-svc`, so it is now managed by Argo CD too. It must stay in the Kustomization: with `prune`, removing it from git would delete the Ping-pong route as well. `prune` only deletes resources of this Application, never Ping-pong or PostgreSQL themselves.
+
+**No endless loop of commits.** The workflow commits to `main`, and it runs on pushes to `main`, but it never starts itself again:
+
+1. The commit is pushed with `GITHUB_TOKEN`. GitHub does not start workflows for pushes made with `GITHUB_TOKEN`.
+2. The commit changes only `log_output/manifests/kustomization.yaml`, and the workflow runs only for `log_output/reader.js`, `writer.js`, `Dockerfile.reader`, `Dockerfile.writer` and the workflow file itself.
+3. Its message ends with `[skip ci]`.
+
+The GKE workflow `project.yaml` does not watch `log_output/**`, so these commits do not deploy the project either. One run at a time (`concurrency`); before the push the workflow rebases onto the newest `main`.
+
+**After a bot commit your local `main` is behind `origin/main`:** in GitHub Desktop **Fetch origin** and **Pull origin** before the next change.
+
+### Setup (once)
+
+1. **Docker Hub token.** On Docker Hub: **Account settings → Personal access tokens → Generate new token**, access **Read & Write** (no Delete). On GitHub: **Settings → Secrets and variables → Actions → New repository secret**: `DOCKERHUB_USERNAME` = `ingadivra` and `DOCKERHUB_TOKEN` = the token. The token is never in the repository or in the logs.
+
+2. **Argo CD v3.6.7 in k3d.** `--server-side` is needed because some Argo CD CRDs are too large for a normal `kubectl apply`:
+
+   ```bash
+   K3D=k3d-k3s-default
+   kubectl --context "$K3D" create namespace argocd
+   kubectl --context "$K3D" apply -n argocd --server-side --force-conflicts \
+     -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml
+   kubectl --context "$K3D" wait --for=condition=Available deployment --all -n argocd --timeout=300s
+   kubectl --context "$K3D" get pods -n argocd
+   kubectl --context "$K3D" top pods -n argocd
+   ```
+
+   Seven pods are `Running` (`argocd-application-controller-0`, repo-server, server, redis, applicationset-controller, notifications-controller, dex-server), together about 400–600Mi of memory.
+
+3. **Merge the branch into `main`.** The merge changes the workflow file, so the workflow runs once: it builds the current code and commits the first SHA tags. Wait until it is green and the commit `Update Log output images to ... [skip ci]` is on `main`.
+
+4. **The Application.** Argo CD takes over the four existing resources (it applies the same manifests, with the new image tags):
+
+   ```bash
+   kubectl --context "$K3D" apply -f log_output/argocd/application.yaml
+   kubectl --context "$K3D" get application log-output -n argocd -w     # Synced, Healthy
+   kubectl --context "$K3D" get deploy log-output -n exercises \
+     -o jsonpath='{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}'
+   curl http://localhost:8081/
+   curl http://localhost:8081/pingpong
+   ```
+
+   The images have the SHA tag from step 3, Log output answers as before, and `/pingpong` still works.
+
+   The web UI, if wanted: `kubectl --context "$K3D" port-forward svc/argocd-server -n argocd 8080:443`, then `https://localhost:8080`, user `admin`, password from `kubectl --context "$K3D" -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`. Do not share or commit the password.
+
+### Test: a commit updates the application
+
+Do not press **Refresh** or **Sync** in Argo CD and do not use kubectl to change Log output: the point is that the commit alone updates it.
+
+**A. A commit to the manifests only.** In `manifests/configmap.yaml` change `information.txt` to `this text is from file, updated by GitOps (exercise 4.7)`, commit to `main` and push. Within about 3 minutes Argo CD syncs the ConfigMap; the reader reads the file on every request, so after up to one more minute (the kubelet updates the mounted file):
+
+```bash
+curl http://localhost:8081/          # file content: this text is from file, updated by GitOps (exercise 4.7)
+```
+
+**B. A commit to the code.** In `reader.js` add a last line to the response, `Deployed by Argo CD (exercise 4.7)`, commit to `main` and push. The workflow builds new images and commits their tag; Argo CD then replaces the pod:
+
+```bash
+kubectl --context "$K3D" get application log-output -n argocd \
+  -o jsonpath='{.status.sync.revision}{"  "}{.status.sync.status}{"  "}{.status.health.status}{"\n"}'
+git ls-remote origin refs/heads/main          # the same commit as sync.revision
+kubectl --context "$K3D" get deploy log-output -n exercises \
+  -o jsonpath='{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}'   # :<SHA of the reader.js commit>
+kubectl --context "$K3D" get pods -n exercises -l app=log-output              # a new pod, 2/2
+curl http://localhost:8081/                    # ends with: Deployed by Argo CD (exercise 4.7)
+```
+
+**C. selfHeal.** A change by hand is undone:
+
+```bash
+kubectl --context "$K3D" scale deployment log-output -n exercises --replicas=0
+kubectl --context "$K3D" get deploy log-output -n exercises -w      # back to 1/1 within seconds
+```
+
+### Rollback
+
+- **One change:** in GitHub Desktop **Revert** its commit and push; Argo CD goes back to the old state by itself. For a code change, the revert runs the workflow again and builds the old code with a new tag.
+- **Stop GitOps:** `kubectl --context "$K3D" delete application log-output -n argocd`. The Application has no finalizer, so Log output keeps running as it is; from then on use `kubectl apply -k log_output/manifests` again.
+- **Remove Argo CD:** `kubectl --context "$K3D" delete -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml` and `kubectl --context "$K3D" delete namespace argocd`.
+- **Stop the image builds:** in GitHub **Actions → Log output GitOps → Disable workflow**.

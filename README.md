@@ -56,6 +56,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [4.4.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.4) — Your canary
 - [4.5.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.5) — The project, step 22
 - [4.6.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.6) — The project, step 23
+- [4.7.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.7) — Baby steps to GitOps
 
 ## Namespaces
 
@@ -65,8 +66,11 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 | `project` | The project (`the_project`, `todo_backend`), its PersistentVolumeClaim `the-project-claim` and the todo PostgreSQL StatefulSet `todo-postgres` (Secret `todo-postgres-secret` is created by hand) and the CronJob `todo-cronjob` (`todo_cronjob`) |
 | `monitoring` | Prometheus, Loki, Alloy and Grafana installed with Helm, values files in [monitoring](monitoring) |
 | `argo-rollouts` | The Argo Rollouts controller (from exercise 4.4), see [ping_pong](ping_pong/README.md#install-argo-rollouts) |
+| `argocd` | Argo CD (from exercise 4.7), which deploys Log output from git, see [log_output](log_output/README.md#gitops-with-argo-cd-exercise-47) |
 
 From exercise 4.4, Ping-pong in k3d is an Argo Rollouts `Rollout` with a canary update. An `AnalysisTemplate` follows the CPU usage of the namespace `exercises` in Prometheus and aborts the update when it is too high, see [ping_pong](ping_pong/README.md#canary-update-with-cpu-analysis-exercise-44).
+
+From exercise 4.7, Log output in k3d is deployed with GitOps: Argo CD follows `log_output/manifests` on `main`, and the workflow [.github/workflows/log-output-gitops.yaml](.github/workflows/log-output-gitops.yaml) builds new images for every code change and commits their tags there, see [log_output](log_output/README.md#gitops-with-argo-cd-exercise-47). Apply its manifests with `kubectl apply -k`, not `-f`.
 
 The namespace manifests are in [namespaces](namespaces). Create a namespace before applying the manifests of its applications:
 
