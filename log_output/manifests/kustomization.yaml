@@ -1,0 +1,30 @@
+# Exercise 4.7: Log output in the local k3d cluster, managed by Argo CD
+# (GitOps). Argo CD watches this directory on the branch main and applies it
+# to the namespace exercises (see ../argocd/application.yaml).
+#
+#   kubectl kustomize log_output/manifests      # show the result, changes nothing
+#
+# Do not apply these files by hand any more: Argo CD would undo it (selfHeal).
+# Change them in git instead.
+#
+# - Every manifest has namespace: exercises itself.
+# - ingress.yaml is shared with Ping-pong: it also has the route
+#   /pingpong -> ping-pong-svc. Never remove it from here, or Argo CD (prune)
+#   deletes the route.
+# - The image tags are set only here; the tags in deployment.yaml are ignored.
+#   The workflow .github/workflows/log-output-gitops.yaml builds new images for
+#   every code change on main and writes their tag (the commit SHA) here with
+#   "kustomize edit set image". The file is kept in the format kustomize writes,
+#   so its commit changes only the two newTag lines.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- configmap.yaml
+- deployment.yaml
+- service.yaml
+- ingress.yaml
+images:
+- name: ingadivra/log-output-reader
+  newTag: "4.1"
+- name: ingadivra/log-output-writer
+  newTag: "1.10"
