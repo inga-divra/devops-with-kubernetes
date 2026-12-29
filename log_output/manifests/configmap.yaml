@@ -6,6 +6,6 @@ metadata:
 data:
   # Mounted as a file into the reader container
   information.txt: |
-    this text is from file
+    this text is from file, updated by GitOps (exercise 4.7)
   # Set as an environment variable in the reader container
   MESSAGE: "hello world"
