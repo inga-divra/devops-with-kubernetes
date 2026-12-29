@@ -24,13 +24,13 @@ resources:
 images:
 - name: ingadivra/broadcaster
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/broadcaster
-  newTag: main-d4d930c8710f791f062cbbd5d561bbd9cafac4eb
+  newTag: main-215d7d5dd1836975440d491471e0fa6b13d72e7a
 - name: ingadivra/the-project
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/the-project
-  newTag: main-d4d930c8710f791f062cbbd5d561bbd9cafac4eb
+  newTag: main-215d7d5dd1836975440d491471e0fa6b13d72e7a
 - name: ingadivra/todo-backend
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-backend
-  newTag: main-d4d930c8710f791f062cbbd5d561bbd9cafac4eb
+  newTag: main-215d7d5dd1836975440d491471e0fa6b13d72e7a
 - name: ingadivra/todo-cronjob
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-cronjob
-  newTag: main-d4d930c8710f791f062cbbd5d561bbd9cafac4eb
+  newTag: main-215d7d5dd1836975440d491471e0fa6b13d72e7a
