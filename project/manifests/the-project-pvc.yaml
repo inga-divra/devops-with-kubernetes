@@ -6,6 +6,10 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: the-project-claim
+  annotations:
+    # Exercise 4.8: Argo CD never prunes or deletes this claim (and its disk),
+    # even if the file is removed from git or the Application is deleted
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   accessModes:
     - ReadWriteOnce

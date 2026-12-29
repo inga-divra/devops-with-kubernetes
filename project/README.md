@@ -1066,7 +1066,7 @@ The button has **no authentication**: whoever can open the page can press it, or
 | --- | --- | --- |
 | `main`, namespace `project` (the public Todo app), on every push | `"false"`: no button, `POST /break` answers `404` | the value in [manifests/the-project-configmap.yaml](manifests/the-project-configmap.yaml) |
 | a branch environment (exercise 3.7), namespace = branch name | `"true"` | the workflow adds `BREAK_ENABLED=true` to the env of the `the-project` Deployment |
-| `main`, run by hand with **enable_break** ticked | `"true"` until the next push or run without the box | for a controlled demonstration only |
+| `main`, run by hand with **enable_break** ticked (exercises 4.2–4.7 only, removed in [4.8](#gitops-with-argo-cd-exercise-48)) | `"true"` until the next push or run without the box | for a controlled demonstration only |
 
 How the workflow does it, in [../.github/workflows/project.yaml](../.github/workflows/project.yaml): the variable `BREAK_ENABLED` of the workflow is `true` for every branch except `main`, and for `main` only when the run was started by hand with the box `enable_break`. Then the Deploy step adds one more Kustomize patch, the same way as the suspend patch of the backup CronJob (exercise 3.10):
 
@@ -1085,7 +1085,7 @@ The other limits stay:
 - It is a `POST` form, so link previews, crawlers and browser prefetching never trigger it.
 - There is only one replica, so a break stops the whole app for a moment. With 2 replicas, the Service would send the traffic to the other pod; with one it shows the effect of the exercise.
 
-**Controlled demonstration in `main`** (only if really needed): **Actions → Deploy the project to GKE → Run workflow**, branch `main`, tick **enable_break**, **Run workflow**. Afterwards run it again without the box (or push), and check that `curl -i -X POST http://PROJECT_IP/break` answers `404`.
+**Controlled demonstration in `main`** (exercises 4.2–4.7; from exercise 4.8 this is gone, because Argo CD deploys `main` from git and would undo it): **Actions → Deploy the project to GKE → Run workflow**, branch `main`, tick **enable_break**, **Run workflow**. Afterwards run it again without the box (or push), and check that `curl -i -X POST http://PROJECT_IP/break` answers `404`.
 
 ### Deploy and test
 
@@ -1390,3 +1390,112 @@ The old todos are on the page, **Mark done** works, and webhook.site gets exactl
 ### Rollback
 
 In GitHub Desktop: **History → the commit of exercise 4.6 → Revert changes in commit**, then push `main`. The Deployment `broadcaster` is not deleted by a revert (the workflow only applies); delete it by hand if needed: `kubectl --context "$GKE_CTX" delete deployment broadcaster -n project`. Quick rollback of the backend only: `kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project`. The database is not changed by exercise 4.6.
+
+## GitOps with Argo CD (exercise 4.8)
+
+From exercise 4.8 the branch `main` is deployed with GitOps: a commit to the repository updates the project in GKE, and only Argo CD changes the namespace `project`.
+
+```text
+push to main (the_project, todo_backend, todo_cronjob, broadcaster, project/…)
+  └─> GitHub Actions (project.yaml): build 4 images → Artifact Registry, tag main-<SHA>
+        → kustomize edit set image in gitops/project-main → commit to main (github-actions[bot], [skip ci])
+Argo CD Core in GKE (namespace argocd) polls gitops/project-main on main (about every 3 minutes)
+  └─> applies it to the namespace project
+```
+
+| Who | `main` → namespace `project` | Branches → their own namespace |
+| --- | --- | --- |
+| GitHub Actions | builds images and commits their tags; **no GKE credentials, no kubectl** | builds and deploys, as since exercise 3.7 |
+| Argo CD | **the only one that applies** (`selfHeal`) | never touches them |
+
+Files:
+
+| File | Purpose |
+| --- | --- |
+| [../gitops/project-main/kustomization.yaml](../gitops/project-main/kustomization.yaml) | The overlay Argo CD deploys: the base `project/` plus the Artifact Registry images of `main`. The only file the workflow commits (four `newTag` lines). Outside `project/`, because kustomize does not allow a base to contain its own overlay |
+| [argocd/application.yaml](argocd/application.yaml) | The Application `project-main`: `gitops/project-main` on `main` → namespace `project`, `selfHeal: true`, **`prune: false`**, retries, no finalizer |
+| [cluster-setup/argocd](cluster-setup/argocd) | Argo CD Core v3.6.7 with resource requests and limits |
+| [../.github/workflows/project.yaml](../.github/workflows/project.yaml) | For `main`: build, push, commit the tags. For branches: unchanged |
+
+The branch environments (exercises 3.7, 3.8, 4.2, 4.6) work as before, from the same base `project/`.
+
+**The break button in `main`.** The workflow input `enable_break` (exercise 4.2) is removed: Argo CD would undo the button in `main` at once. `main` never has the button; branch environments always have it.
+
+### Data safety
+
+- **Secrets** (`todo-postgres-secret`, `broadcaster-secret`) are not in git, so Argo CD does not manage, change or delete them.
+- **`prune: false`** for the whole Application: a manifest removed from git is never deleted from the cluster, only shown as `OutOfSync`. In addition, the PVC `the-project-claim` and the StatefulSet `todo-postgres` have `argocd.argoproj.io/sync-options: Prune=false,Delete=false`. The database claim comes from `volumeClaimTemplates`; Argo CD does not track it at all.
+- **No finalizer**: deleting the Application leaves everything running.
+- **The same manifests as before.** `kubectl kustomize gitops/project-main` is identical to what the workflow applied for `main`, except for the two annotations above (metadata only, no pod restart). Argo CD applies with `kubectl apply` too, so it takes over the existing resources without recreating them.
+- **Disks**: both PersistentVolumes were switched to `reclaimPolicy: Retain` by hand before the migration (the GKE default `Delete` would delete the disk with its claim). The daily backup to Cloud Storage keeps running (`todo-backup`, 02:00 UTC).
+
+### No endless loop of commits
+
+1. The commit of the tags is pushed with `GITHUB_TOKEN`; GitHub starts no workflow for it.
+2. It changes only `gitops/project-main/kustomization.yaml`, and `gitops/` is not in the `paths` of the workflow (`project/argocd/**` and `project/cluster-setup/**` are excluded too).
+3. Its message ends with `[skip ci]`.
+
+The Log output workflow (exercise 4.7) also commits to `main`; both rebase onto the newest `main` before they push. After such a commit your local `main` is behind: **Fetch origin** and **Pull origin** in GitHub Desktop before the next change.
+
+### Migration from push deployment to GitOps
+
+Free memory is short (three `e2-small` nodes), so a branch environment (~240Mi) and Argo CD (~210Mi requested) never run at the same time.
+
+```bash
+GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
+```
+
+1. **Read only, before:** the images now running (`main-d4d930c…` from the deployment of exercise 4.6), the PersistentVolumes and the number of todos.
+
+   ```bash
+   kubectl --context "$GKE_CTX" get deploy -n project -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'
+   kubectl --context "$GKE_CTX" get pv,pvc -n project
+   kubectl --context "$GKE_CTX" exec -n project todo-postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*), count(*) FILTER (WHERE done) FROM todos;"'
+   ```
+
+2. **The branch `ex-4-8`:** commit and **Publish branch**. Its environment is deployed the old way, which also checks that branch environments still work (pods `Running`, the break button there). Open a pull request.
+3. **Merge into `main`** (not at 02:00 UTC) and **delete the branch at once** (its namespace is deleted). The run on `main` builds the images and commits `Update project images to … [skip ci]`; it does not deploy. Until step 5 the cluster keeps the old images.
+4. **Install Argo CD Core:**
+
+   ```bash
+   kubectl --context "$GKE_CTX" apply -k project/cluster-setup/argocd --server-side --force-conflicts
+   kubectl --context "$GKE_CTX" rollout status statefulset/argocd-application-controller -n argocd --timeout=300s
+   kubectl --context "$GKE_CTX" rollout status deployment/argocd-repo-server -n argocd --timeout=300s
+   kubectl --context "$GKE_CTX" get pods -n argocd -o wide
+   kubectl --context "$GKE_CTX" top pods -n argocd
+   kubectl --context "$GKE_CTX" describe nodes | grep -A 8 "Allocated resources"
+   ```
+
+   Three pods `Running` (controller, repo server, Redis); the applicationset controller has 0 replicas.
+5. **The Application:**
+
+   ```bash
+   kubectl --context "$GKE_CTX" apply -f project/argocd/application.yaml
+   kubectl --context "$GKE_CTX" get application project-main -n argocd -w     # Synced, Healthy
+   ```
+
+   Argo CD takes over the resources and deploys the tags of step 3 (the pods are replaced once; `the-project` is `Recreate`, so the page is away for a few seconds). Then repeat the commands of step 1: the same PersistentVolumes, the same number of todos.
+
+### Test: a commit deploys main
+
+Change one visible line in `the_project` (for example a line "Deployed by Argo CD (exercise 4.8)" on the page), commit it to `main` and push. Do not use kubectl apply, Sync or Refresh. After the workflow run (about 3 minutes) and the Argo CD poll (up to about 5 more):
+
+```bash
+IP=$(kubectl --context "$GKE_CTX" get svc the-project-svc -n project -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+kubectl --context "$GKE_CTX" get application project-main -n argocd \
+  -o jsonpath='{.status.sync.revision}{"  "}{.status.sync.status}{"  "}{.status.health.status}{"\n"}'
+git ls-remote origin refs/heads/main                                    # the same commit
+kubectl --context "$GKE_CTX" get deploy -n project -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'   # main-<SHA of your commit>
+curl -s "http://$IP/" | grep "exercise 4.8"                             # the new line
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://$IP/break"     # 404
+kubectl --context "$GKE_CTX" get pv,pvc,cronjob -n project               # unchanged
+```
+
+In the run on GitHub, the steps Deploy, Wait for the rollout and Get GKE credentials are skipped for `main`.
+
+### Rollback
+
+- **One change:** **Revert** its commit in GitHub Desktop and push; the workflow builds the old code and Argo CD deploys it.
+- **Back to push deployment:** `kubectl --context "$GKE_CTX" delete application project-main -n argocd` (everything keeps running, no finalizer), then revert the commit of exercise 4.8; the workflow deploys `main` itself again.
+- **Remove Argo CD:** `kubectl --context "$GKE_CTX" delete -k project/cluster-setup/argocd` (deletes the namespace `argocd` with it; the namespace `project` is not touched).
+- The PersistentVolumes stay `Retain`, and the backups are in Cloud Storage.
