@@ -8,6 +8,7 @@ Backend for the course project ([the_project](../the_project)) of the University
 - `GET /healthz` (exercise 4.2) returns `200` while the process works. It does not check the database. Used by the `livenessProbe`.
 - `GET /readyz` (exercise 4.2) returns `200` only when the table is set up and PostgreSQL answers `SELECT 1` within 2 seconds, otherwise `503`. Used by the `readinessProbe`. See [Health checks](#health-checks-exercise-42).
 - Other paths return `404`.
+- From exercise 4.6, every created todo and every changed `done` field is also published to NATS for the [broadcaster](../broadcaster). See [Todo events to NATS](#todo-events-to-nats-exercise-46).
 
 ## Validation
 
@@ -32,9 +33,12 @@ Every request and every todo sent to the backend is logged to stdout (errors to 
 | `TODO_FAILED` | the database did not answer (`503`) | `reason`, `text`, `length` |
 | `HTTP_REQUEST` | every request, when the response is sent. Successful `/healthz` and `/readyz` probe requests are not logged, failed ones are | `method`, `path`, `status`, `duration_ms` |
 | `READINESS_FAILED` | `/readyz` answered `503` because the database did not answer | `reason` |
-| `TODO_UPDATED` | `PUT /todos/<id>` saved the done field (`200`) | `id`, `done` |
+| `TODO_UPDATED` | `PUT /todos/<id>` saved the done field (`200`) | `id`, `done`, `changed` (exercise 4.6: `false` when it already had this value) |
 | `TODO_UPDATE_REJECTED` | `PUT /todos/<id>` was not accepted: `400` (`invalid_id`, `invalid_json`, `invalid_done`, `body_too_large`) or `404` (`not_found`) | `reason`, `id` |
 | `TODO_UPDATE_FAILED` | `PUT /todos/<id>`: the database did not answer (`503`) | `reason`, `id` |
+| `TODO_EVENT_PUBLISHED` | exercise 4.6: the event was given to NATS (`buffered: true` while the client reconnects) | `event_id`, `type`, `id`, `subject` |
+| `TODO_EVENT_NOT_PUBLISHED` | exercise 4.6: the todo was saved, but NATS is not connected, so its event is lost | `reason`, `event_id`, `type`, `id` |
+| `NATS_CONNECTED`, `NATS_DISCONNECTED`, `NATS_UNAVAILABLE`, `NATS_DISABLED` | exercise 4.6: the NATS connection | `server`, `subject`, `reason` |
 | `TODOS_LIST_FAILED`, `DB_CONNECTED`, `DB_UNAVAILABLE`, `DB_CONNECTION_ERROR`, `SERVER_STARTED` | database and server state | `reason` and similar |
 
 Every line also has `time` and `outcome` (`ok`, `created`, `updated`, `rejected`, `failed` or `error`). Example of a rejected todo:
@@ -66,7 +70,11 @@ The queries use parameters (`$1`, `$2`), so the todo text is never put into the 
 ```sql
 SELECT id, text, done FROM todos ORDER BY id;
 INSERT INTO todos (text) VALUES ($1) RETURNING id, text, done;
-UPDATE todos SET done = $2 WHERE id = $1 RETURNING id, text, done;
+-- exercise 4.6: also returns the value before the update
+UPDATE todos AS t SET done = $2
+  FROM (SELECT id, done FROM todos WHERE id = $1 FOR UPDATE) AS old
+  WHERE t.id = old.id
+  RETURNING t.id, t.text, t.done, old.done AS old_done;
 ```
 
 If the database is not ready yet, the backend keeps trying to connect every 3 seconds. While the database is not available, `GET /todos` and `POST /todos` return `503` (never an empty list). The project page then shows `Could not load todos, try again later.`
@@ -83,6 +91,8 @@ The source code has no hard-coded ports, hosts or credentials. All settings are 
 | `PGDATABASE` | key `POSTGRES_DB` | Secret `todo-postgres-secret` |
 | `PGUSER` | key `POSTGRES_USER` | Secret `todo-postgres-secret` |
 | `PGPASSWORD` | key `POSTGRES_PASSWORD` | Secret `todo-postgres-secret` |
+| `NATS_URL` (exercise 4.6, optional) | `nats://nats.nats.svc.cluster.local:4222` | `project/manifests/todo-backend-deployment.yaml`. Without it no events are sent (`NATS_DISABLED`) |
+| `NATS_SUBJECT` (exercise 4.6, optional, default `todos`) | `todos.<namespace>`, for example `todos.project` | the same file, from `POD_NAMESPACE` (Downward API) |
 
 The PostgreSQL StatefulSet reads the same Secret with `envFrom`, so the database is created with the same database name, user and password.
 
@@ -333,3 +343,28 @@ ALTER TABLE todos ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT FALSE;
 - In PostgreSQL 11 and newer, a column with a constant default is added without rewriting the table, so it takes a moment even with many rows.
 - `ALTER TABLE` needs a short exclusive lock. It runs in its own transaction with `SET LOCAL lock_timeout = '5s'`: if something holds the table, for example a running `pg_dump` of the backup CronJob, the backend gives up after 5 seconds, stays not Ready and tries again 3 seconds later. Other queries are not stuck behind it.
 - The older backend (exercise 4.4 and before) still works with the new table: it does not read `done`, and new rows get the default `false`. So going back to the old image needs no database change.
+
+## Todo events to NATS (exercise 4.6)
+
+After a todo is saved in PostgreSQL, the backend publishes one event to NATS. The [broadcaster](../broadcaster) turns it into a notification for an external service.
+
+| Request | Event `type` | Sent when |
+| --- | --- | --- |
+| `POST /todos` → `201` | `created` | always |
+| `PUT /todos/<id>` → `200` | `done` or `undone` | only when `done` really changed. The same request again answers `200` as before (exercise 4.5), but sends no second event |
+| any `400`, `404`, `503` | none | nothing was saved |
+
+The event is JSON, for example:
+
+```json
+{"event_id":"43875383-f78c-41a7-8d94-d7f044be4fff","type":"created","todo":{"id":12,"text":"Buy milk","done":false},"time":"2026-12-29T06:39:52.170Z"}
+```
+
+`event_id` is new for every event, so a receiver can recognise a duplicate.
+
+**NATS is not needed for the todos.** The backend connects to NATS in the background and reconnects by itself. `/readyz` does not check NATS. When NATS is down, `POST` and `PUT` still answer `201` and `200`, and only the event is lost (`TODO_EVENT_NOT_PUBLISHED`). While the client is reconnecting, NATS keeps the event in its buffer and sends it after the reconnect. The exercise allows a lost message, never a duplicate.
+
+**At most once.** The event is published once, after the database answered, and Core NATS never delivers it again. Two `PUT` requests at the same time on the same todo send only one event: the `UPDATE` locks the row (`FOR UPDATE`), so only the first one sees a change.
+
+**Subjects.** All environments use the same NATS (namespace `nats`), so the subject has the namespace in it: `todos.project` for `main`, `todos.ex-4-6` for the branch `ex-4-6`. A branch never sends notifications for `main`, and the other way round.
+

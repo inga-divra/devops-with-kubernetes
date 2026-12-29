@@ -25,9 +25,17 @@ resources:
   # Exercise 3.10: daily pg_dump to Google Cloud Storage
   - manifests/todo-backup-serviceaccount.yaml
   - manifests/todo-backup-cronjob.yaml
+  # Exercise 4.6: sends the todo events from NATS to an external service.
+  # NATS itself is not here, see cluster-setup/nats-values.yaml. The test
+  # receiver (manifests-test) is added by the workflow in branches only.
+  - manifests/broadcaster-deployment.yaml
 
 # The image tags are set only here. The manifests name the images without a tag.
+# The deployment workflow replaces them with its Artifact Registry images.
 images:
+  # Exercise 4.6: built only by the workflow, there is no Docker Hub image
+  - name: ingadivra/broadcaster
+    newTag: "4.6"
   - name: ingadivra/the-project
     newTag: "3.5"
   - name: ingadivra/todo-backend

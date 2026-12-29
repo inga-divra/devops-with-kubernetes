@@ -1,5 +1,7 @@
 const http = require('http')
+const { randomUUID } = require('crypto')
 const { Pool } = require('pg')
+const { connect: connectToNats } = require('@nats-io/transport-node')
 
 // All settings come from environment variables (Kubernetes Deployment and Secret).
 // There are no defaults in the code: the app stops if one is missing.
@@ -18,6 +20,11 @@ const PGPORT = requireEnv('PGPORT')
 const PGDATABASE = requireEnv('PGDATABASE')
 const PGUSER = requireEnv('PGUSER')
 const PGPASSWORD = requireEnv('PGPASSWORD')
+// Exercise 4.6: optional. Without NATS_URL the backend works as before and
+// sends no events. NATS_SUBJECT is todos.<namespace> in Kubernetes, so the
+// environments of main and of a branch do not see each other's events.
+const NATS_URL = process.env.NATS_URL || ''
+const NATS_SUBJECT = process.env.NATS_SUBJECT || 'todos'
 
 const MAX_LENGTH = 140
 const MAX_BODY_BYTES = 10 * 1024
@@ -33,6 +40,8 @@ const PROBE_PATHS = ['/healthz', '/readyz']
 const TODO_PATH = /^\/todos\/([^/?#]+)$/
 // The id column is SERIAL, a PostgreSQL integer
 const MAX_TODO_ID = 2147483647
+// How long to wait before trying to connect to NATS again
+const NATS_RETRY_MS = 3000
 
 // Logs are written as one JSON object per line to stdout (errors to stderr).
 // Kubernetes keeps them, and Alloy sends them to Loki, so they can be searched in
@@ -103,6 +112,77 @@ const waitForDb = async () => {
       log('DB_UNAVAILABLE', { outcome: 'error', reason: error.message, retry_ms: DB_RETRY_MS })
       await new Promise((resolve) => setTimeout(resolve, DB_RETRY_MS))
     }
+  }
+}
+
+// Exercise 4.6: events about todos go to NATS, the broadcaster sends them on.
+// NATS is never needed for the todos themselves: the connection is made in
+// the background, /readyz does not check it, and when NATS is down a todo is
+// still saved; only its event is lost (the exercise allows a lost message,
+// never a duplicate).
+let nats = null
+let natsConnected = false
+
+const followNatsStatus = async (connection) => {
+  for await (const status of connection.status()) {
+    if (status.type === 'disconnect') {
+      natsConnected = false
+      log('NATS_DISCONNECTED', { outcome: 'error', reason: 'connection lost, reconnecting' })
+    } else if (status.type === 'reconnect') {
+      natsConnected = true
+      log('NATS_CONNECTED', { outcome: 'ok', server: status.server, subject: NATS_SUBJECT, reconnected: true })
+    }
+  }
+}
+
+const connectNats = async () => {
+  if (!NATS_URL) {
+    log('NATS_DISABLED', { outcome: 'ok', reason: 'NATS_URL is not set, todo events are not sent' })
+    return
+  }
+  while (!nats) {
+    try {
+      // maxReconnectAttempts -1: after the first connection, the client
+      // reconnects by itself, for as long as it takes
+      const connection = await connectToNats({
+        servers: NATS_URL,
+        name: 'todo-backend',
+        maxReconnectAttempts: -1,
+      })
+      nats = connection
+      natsConnected = true
+      log('NATS_CONNECTED', { outcome: 'ok', server: connection.getServer(), subject: NATS_SUBJECT })
+      followNatsStatus(connection).catch(() => {})
+    } catch (error) {
+      log('NATS_UNAVAILABLE', { outcome: 'error', reason: error.message, retry_ms: NATS_RETRY_MS })
+      await new Promise((resolve) => setTimeout(resolve, NATS_RETRY_MS))
+    }
+  }
+}
+
+// Called once, after the change is saved in PostgreSQL. Core NATS delivers a
+// message at most once. While the client is reconnecting, it keeps the
+// message in its buffer and sends it after the reconnect.
+const publishTodoEvent = (type, todo) => {
+  if (!NATS_URL) {
+    return
+  }
+  const event = {
+    event_id: randomUUID(),
+    type,
+    todo: { id: todo.id, text: todo.text, done: todo.done },
+    time: new Date().toISOString(),
+  }
+  const fields = { event_id: event.event_id, type, id: todo.id, subject: NATS_SUBJECT }
+  if (!nats || nats.isClosed()) {
+    log('TODO_EVENT_NOT_PUBLISHED', { outcome: 'error', reason: 'nats_not_connected', ...fields })
+    return
+  }
+  try {
+    nats.publish(NATS_SUBJECT, JSON.stringify(event))
+    log('TODO_EVENT_PUBLISHED', { outcome: 'ok', buffered: !natsConnected, ...fields })
+  } catch (error) {
+    log('TODO_EVENT_NOT_PUBLISHED', { outcome: 'error', reason: error.message, ...fields })
   }
 }
 
@@ -200,6 +280,7 @@ const createTodo = async (req, res) => {
     const todo = result.rows[0]
     log('TODO_CREATED', { outcome: 'created', status: 201, id: todo.id, text: todo.text, length: todo.text.length })
     sendJson(res, 201, todo)
+    publishTodoEvent('created', todo)
   } catch (error) {
     log('TODO_FAILED', { outcome: 'error', status: 503, reason: error.message, text, length: text.length })
     sendDbError(res)
@@ -252,14 +333,28 @@ const updateTodo = async (req, res, idText) => {
     return
   }
   try {
-    const result = await pool.query('UPDATE todos SET done = $2 WHERE id = $1 RETURNING id, text, done', [id, done])
+    // Exercise 4.6: also returns the value before the update (old_done). The
+    // row is locked (FOR UPDATE), so of two requests at the same time only
+    // the first one sees a change. The same request again changes nothing
+    // and sends no second notification; the answer stays the same.
+    const result = await pool.query(
+      `UPDATE todos AS t SET done = $2
+       FROM (SELECT id, done FROM todos WHERE id = $1 FOR UPDATE) AS old
+       WHERE t.id = old.id
+       RETURNING t.id, t.text, t.done, old.done AS old_done`,
+      [id, done]
+    )
     if (result.rowCount === 0) {
       rejectUpdate(res, 404, 'not_found', `Todo ${id} does not exist`, { id })
       return
     }
-    const todo = result.rows[0]
-    log('TODO_UPDATED', { outcome: 'updated', status: 200, id: todo.id, done: todo.done })
+    const { old_done: oldDone, ...todo } = result.rows[0]
+    const changed = oldDone !== todo.done
+    log('TODO_UPDATED', { outcome: 'updated', status: 200, id: todo.id, done: todo.done, changed })
     sendJson(res, 200, todo)
+    if (changed) {
+      publishTodoEvent(todo.done ? 'done' : 'undone', todo)
+    }
   } catch (error) {
     log('TODO_UPDATE_FAILED', { outcome: 'error', status: 503, reason: error.message, id })
     sendDbError(res)
@@ -350,3 +445,4 @@ server.listen(PORT, () => {
 })
 
 waitForDb()
+connectNats()
