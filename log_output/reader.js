@@ -74,7 +74,9 @@ const server = http.createServer((req, res) => {
         `file content: ${readInformation()}\n` +
           `env variable: MESSAGE=${MESSAGE}\n` +
           `${content.trim()}\n` +
-          `Ping / Pongs: ${pingPongs}\n`
+          `Ping / Pongs: ${pingPongs}\n` +
+          // Exercise 4.7, test B: a code change deployed by GitOps
+          'Deployed by Argo CD (exercise 4.7)\n'
       )
     })
     return
