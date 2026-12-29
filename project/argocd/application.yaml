@@ -24,6 +24,8 @@ metadata:
   name: project-main
   namespace: argocd
 spec:
+  # In ../cluster-setup/argocd/appproject-default.yaml: only this repository
+  # and only the namespace project
   project: default
   source:
     repoURL: https://github.com/inga-divra/devops-with-kubernetes.git

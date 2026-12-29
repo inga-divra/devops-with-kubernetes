@@ -1414,7 +1414,7 @@ Files:
 | --- | --- |
 | [../gitops/project-main/kustomization.yaml](../gitops/project-main/kustomization.yaml) | The overlay Argo CD deploys: the base `project/` plus the Artifact Registry images of `main`. The only file the workflow commits (four `newTag` lines). Outside `project/`, because kustomize does not allow a base to contain its own overlay |
 | [argocd/application.yaml](argocd/application.yaml) | The Application `project-main`: `gitops/project-main` on `main` → namespace `project`, `selfHeal: true`, **`prune: false`**, retries, no finalizer |
-| [cluster-setup/argocd](cluster-setup/argocd) | Argo CD Core v3.6.7 with resource requests and limits |
+| [cluster-setup/argocd](cluster-setup/argocd) | Argo CD Core v3.6.7 with resource requests and limits, and the AppProject `default` ([appproject-default.yaml](cluster-setup/argocd/appproject-default.yaml)) |
 | [../.github/workflows/project.yaml](../.github/workflows/project.yaml) | For `main`: build, push, commit the tags. For branches: unchanged |
 
 The branch environments (exercises 3.7, 3.8, 4.2, 4.6) work as before, from the same base `project/`.
@@ -1426,6 +1426,7 @@ The branch environments (exercises 3.7, 3.8, 4.2, 4.6) work as before, from the 
 - **Secrets** (`todo-postgres-secret`, `broadcaster-secret`) are not in git, so Argo CD does not manage, change or delete them.
 - **`prune: false`** for the whole Application: a manifest removed from git is never deleted from the cluster, only shown as `OutOfSync`. In addition, the PVC `the-project-claim` and the StatefulSet `todo-postgres` have `argocd.argoproj.io/sync-options: Prune=false,Delete=false`. The database claim comes from `volumeClaimTemplates`; Argo CD does not track it at all.
 - **No finalizer**: deleting the Application leaves everything running.
+- **The AppProject `default` allows little:** only this repository as the source, only the namespace `project` in this cluster as the destination, and no cluster-scoped resources (`clusterResourceWhitelist: []`). The project has none. A wrong path or a wrong namespace in the Application is refused, not applied. Argo CD Core does not create this project by itself (only the API server of the full install does), so it is in [cluster-setup/argocd/appproject-default.yaml](cluster-setup/argocd/appproject-default.yaml).
 - **The same manifests as before.** `kubectl kustomize gitops/project-main` is identical to what the workflow applied for `main`, except for the two annotations above (metadata only, no pod restart). Argo CD applies with `kubectl apply` too, so it takes over the existing resources without recreating them.
 - **Disks**: both PersistentVolumes were switched to `reclaimPolicy: Retain` by hand before the migration (the GKE default `Delete` would delete the disk with its claim). The daily backup to Cloud Storage keeps running (`todo-backup`, 02:00 UTC).
 
@@ -1466,7 +1467,12 @@ GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
    kubectl --context "$GKE_CTX" describe nodes | grep -A 8 "Allocated resources"
    ```
 
-   Three pods `Running` (controller, repo server, Redis); the applicationset controller has 0 replicas.
+   Three pods `Running` (controller, repo server, Redis); the applicationset controller has 0 replicas. The same command also creates the AppProject `default`:
+
+   ```bash
+   kubectl --context "$GKE_CTX" get appproject default -n argocd \
+     -o jsonpath='{.spec.sourceRepos}{"  "}{.spec.destinations}{"  "}{.spec.clusterResourceWhitelist}{"\n"}'
+   ```
 5. **The Application:**
 
    ```bash
@@ -1475,6 +1481,14 @@ GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
    ```
 
    Argo CD takes over the resources and deploys the tags of step 3 (the pods are replaced once; `the-project` is `Recreate`, so the page is away for a few seconds). Then repeat the commands of step 1: the same PersistentVolumes, the same number of todos.
+
+   **If it stays `Unknown / Unknown`:** look at the conditions. `InvalidSpecError: Application referencing project default which does not exist` means the AppProject is missing (this happened in the first migration, Argo CD Core had been installed before the file existed). Nothing is applied in that state. Create only the project; Argo CD notices it and syncs at once:
+
+   ```bash
+   kubectl --context "$GKE_CTX" get application project-main -n argocd \
+     -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
+   kubectl --context "$GKE_CTX" apply -f project/cluster-setup/argocd/appproject-default.yaml
+   ```
 
 ### Test: a commit deploys main
 
