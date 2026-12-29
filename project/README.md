@@ -1240,3 +1240,153 @@ kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project
 ```
 
 The old images work with the new column, so the database is not changed back. The `done` values stay in the table and are shown again after a new deployment of exercise 4.5.
+
+## Broadcaster (exercise 4.6)
+
+A new service, the [broadcaster](../broadcaster), sends a status message to an external service every time a todo is created or marked as done (or not done):
+
+```text
+the-project ──> todo-backend ──todos.<namespace>──> NATS (namespace nats) ──queue group──> 1 of 6 broadcasters ──POST──> BROADCASTER_URL
+```
+
+- **todo-backend** publishes one event to NATS after the change is saved in PostgreSQL. A repeated `PUT` that changes nothing sends no event. NATS is not needed for the todos: without it only the event is lost. Details in [../todo_backend/README.md](../todo_backend/README.md#todo-events-to-nats-exercise-46).
+- **broadcaster** (Deployment, **6 replicas**) subscribes in the NATS **queue group** `broadcaster`, so NATS gives each event to only one replica, and sends `{"user": "bot", "message": "A todo was created: Buy milk"}` to `BROADCASTER_URL` (the "Generic" service of the exercise). No retries: a message can be lost, but is never sent twice. Details in [../broadcaster/README.md](../broadcaster/README.md).
+- **NATS** (one server, Core NATS only, no JetStream, no PersistentVolumeClaim) runs once for the whole cluster in the namespace `nats`, installed by hand with Helm ([cluster-setup/nats-values.yaml](cluster-setup/nats-values.yaml)). The deployment workflow cannot install it: it may only edit `project` and the branch namespaces. The subject has the namespace in it (`todos.project`, `todos.ex-4-6`), so a branch and `main` never get each other's events.
+- **`BROADCASTER_URL`** is the external service. It is a credential (a webhook URL contains a token), so it is only in the Secret `broadcaster-secret`, made by hand, never in git and never logged. Without the Secret the broadcaster runs and only logs `NOTIFICATION_SKIPPED`.
+- **notification-receiver**, for tests only: a small receiver inside the cluster ([manifests-test](manifests-test/notification-receiver.yaml)). The workflow adds it **only to branch environments**, never to `project`, and points the broadcaster of a new branch to it (`http://notification-receiver-svc/notify`), so a branch sends nothing out of the cluster until a test URL is put in by hand. It logs `DUPLICATE_NOTIFICATION` when the same event comes twice.
+
+Changes in the workflow: it builds and pushes a fourth image (`broadcaster`), deploys it, waits for `rollout status deployment/broadcaster` (and the receiver in branches), and in a branch creates the receiver Secret if it is missing. Not changed: PostgreSQL and its Secret, both PersistentVolumeClaims, both CronJobs and the backup, the frontend, the health probes of exercise 4.2, and the break button (off in `main`).
+
+### Resources
+
+The cluster has two `e2-small` nodes, and memory for requests is short (see [exercise 3.11](#resource-requests-and-limits-exercise-311)), so every new container is small:
+
+| Workload | Pods | Request CPU / memory (each) | Limit CPU / memory |
+| --- | --- | --- | --- |
+| NATS `nats-0` (namespace `nats`, whole cluster) | 1 | 10m / 16Mi | 200m / 64Mi (`GOMEMLIMIT` 48MiB) |
+| Deployment `broadcaster` | 6 | 5m / 16Mi | 100m / 96Mi |
+| Deployment `notification-receiver` (branches only) | 1 | 5m / 16Mi | 100m / 64Mi |
+
+The chart's reloader sidecar, nats-box and the Prometheus exporter are turned off. `main` needs **112Mi** more memory requests (NATS 16Mi, broadcasters 96Mi). A branch environment now requests **240Mi** (the app 128Mi, broadcasters 96Mi, receiver 16Mi), almost twice as much as before. Check the free room **before** the branch is pushed (step 0); after the merge, delete the branch at once, so `main` and the branch do not both run 6 broadcasters.
+
+### 0. Check the free room (read only)
+
+```bash
+GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
+kubectl --context "$GKE_CTX" get namespaces
+kubectl --context "$GKE_CTX" describe nodes | grep -A 8 "Allocated resources"
+kubectl --context "$GKE_CTX" top nodes
+```
+
+For each node: memory still free for requests = allocatable (about 1360Mi) − requested. The branch test needs about **260Mi** in total (NATS + the branch environment), and the largest pod (PostgreSQL, 64Mi) must fit on one node. If there is not enough room, a pod stays `Pending` (`Insufficient memory`), and the workflow fails at `rollout status`; nothing else breaks. Then either delete other test namespaces or, only for the test and from the trial credit, add a third node and remove it afterwards (`gcloud container clusters resize dwk-cluster --zone=europe-north1-b --num-nodes=3`, later `--num-nodes=2`).
+
+### 1. Install NATS (once, by hand)
+
+```bash
+helm repo add nats https://nats-io.github.io/k8s/helm/charts/
+helm repo update
+helm upgrade --install nats nats/nats --version 2.15.4 \
+  --kube-context "$GKE_CTX" \
+  --namespace nats --create-namespace -f project/cluster-setup/nats-values.yaml
+
+kubectl --context "$GKE_CTX" get pods,svc,pvc -n nats
+kubectl --context "$GKE_CTX" logs nats-0 -n nats | tail -5
+```
+
+`nats-0` is `1/1 Running` (one container, no reloader), the Service `nats` is a `ClusterIP` with port 4222, and there is **no** PersistentVolumeClaim. The log ends with `Server is ready`.
+
+### 2. Test in the branch `ex-4-6`
+
+1. In GitHub Desktop create the branch `ex-4-6` from `main` (bring the changes along), commit `Complete exercise 4.6` and **Publish branch**. The workflow creates the namespace `ex-4-6`, the receiver Secret and the environment; its summary shows `http://BRANCH_IP/`.
+2. Test with the receiver (nothing leaves the cluster):
+
+```bash
+NS=ex-4-6
+IP=$(kubectl --context "$GKE_CTX" get svc the-project-svc -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+# All Ready: 6 broadcasters, each in the queue group
+kubectl --context "$GKE_CTX" get deploy,pods -n "$NS" -o wide
+kubectl --context "$GKE_CTX" logs -l app=broadcaster -n "$NS" --prefix --tail=-1 | grep -c NATS_SUBSCRIBED   # 6
+kubectl --context "$GKE_CTX" logs deploy/todo-backend -n "$NS" | grep NATS_CONNECTED
+
+# 20 todos through the public frontend (invented texts)
+for i in $(seq 1 20); do
+  curl -s -o /dev/null --data-urlencode "todo=nats test $i" "http://$IP/todos"
+done
+sleep 3
+
+# 20 received, 0 duplicates, the work shared by several replicas
+kubectl --context "$GKE_CTX" logs deploy/notification-receiver -n "$NS" --tail=-1 | grep -c NOTIFICATION_RECEIVED    # 20
+kubectl --context "$GKE_CTX" logs deploy/notification-receiver -n "$NS" --tail=-1 | grep -c DUPLICATE_NOTIFICATION   # 0
+kubectl --context "$GKE_CTX" logs -l app=broadcaster -n "$NS" --prefix --tail=-1 \
+  | grep NOTIFICATION_SENT | cut -d' ' -f1 | sort | uniq -c                                                         # 6 lines, total 20
+```
+
+`--tail=-1` matters: with `-l`, kubectl shows only the last 10 lines of each pod.
+
+3. In the browser `http://BRANCH_IP/`: the old todos are there; **Mark done** on one todo gives exactly one more `NOTIFICATION_RECEIVED` with `A todo was marked as done: ...`. A second `PUT` on the same todo (`curl -X PUT -H 'Content-Type: application/json' -d '{"done": true}' "http://$IP/todos/<id>"`) answers `200` but gives no new notification.
+
+4. Test with the external service, webhook.site. It is a public third-party service: whoever knows the URL can read what is sent to it. So use **only invented todos**, never put the URL into git, a screenshot or a chat, and delete it after the test:
+
+   - Open `https://webhook.site` in a private browser window. It shows "Your unique URL", `https://webhook.site/<uuid>`.
+   - Put it into the Secret of the branch without it being shown or kept in the shell history, and restart the broadcasters:
+
+```bash
+read -rs WEBHOOK_URL    # paste the URL, press Enter (nothing is shown)
+kubectl --context "$GKE_CTX" create secret generic broadcaster-secret -n "$NS" \
+  --from-literal=BROADCASTER_URL="$WEBHOOK_URL" --dry-run=client -o yaml \
+  | kubectl --context "$GKE_CTX" apply -f -
+unset WEBHOOK_URL
+kubectl --context "$GKE_CTX" rollout restart deployment/broadcaster -n "$NS"
+kubectl --context "$GKE_CTX" rollout status deployment/broadcaster -n "$NS"
+kubectl --context "$GKE_CTX" logs -l app=broadcaster -n "$NS" --prefix --tail=-1 | grep NATS_SUBSCRIBED          # target "webhook.site", 6 lines
+
+for i in 1 2 3; do curl -s -o /dev/null --data-urlencode "todo=webhook test $i" "http://$IP/todos"; done
+```
+
+   webhook.site shows exactly **3** `POST` requests, each with the body `{"user":"bot","message":"A todo was created: webhook test N"}` and a different `X-Event-Id` header. The broadcaster logs show 3 `NOTIFICATION_SENT` with `"host":"webhook.site"` and `"status":200`, and no part of the URL path.
+
+5. Optional, an update without duplicates: run `kubectl rollout restart deployment/broadcaster -n "$NS"` and, while it runs, create 5 more todos. Each one arrives at most once.
+
+### 3. Main
+
+1. Before the merge, put the external URL into the Secret of `project` the same way (step 2.4 with `NS=project`; no restart is needed, the broadcasters do not exist yet). Without it, `main` runs and only logs `NOTIFICATION_SKIPPED`.
+2. Merge the pull request `ex-4-6` into `main` (not at 02:00 UTC), and **at once delete the branch** on GitHub; the workflow of exercise 3.8 deletes the namespace `ex-4-6` and its receiver, so the 6 broadcasters of `main` have room.
+3. Check `main`:
+
+```bash
+NS=project
+IP=$(kubectl --context "$GKE_CTX" get svc the-project-svc -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+kubectl --context "$GKE_CTX" get deploy,pods,pvc -n "$NS"                 # broadcaster 6/6, the same PVCs
+kubectl --context "$GKE_CTX" get deploy notification-receiver -n "$NS"     # NotFound: no test receiver in main
+kubectl --context "$GKE_CTX" get namespace ex-4-6                          # NotFound after the branch is deleted
+curl -s "http://$IP/" | grep -c "break the app"                          # 0
+curl -i -X POST "http://$IP/break"                                       # 404
+curl -s -o /dev/null --data-urlencode "todo=4.6 main check" "http://$IP/todos"
+kubectl --context "$GKE_CTX" logs -l app=broadcaster -n "$NS" --prefix --tail=-1 | grep NOTIFICATION_SENT
+kubectl --context "$GKE_CTX" describe nodes | grep -A 8 "Allocated resources"
+kubectl --context "$GKE_CTX" top pods -n "$NS"
+```
+
+The old todos are on the page, **Mark done** works, and webhook.site gets exactly one request for `4.6 main check`. The hourly `todo-cronjob` also creates a todo, so webhook.site gets one notification per hour as well.
+
+### Cleanup
+
+- **After the test** (or when the free webhook.site URL expires), stop sending todos to a third party: delete the URL on webhook.site, and either put another service into `broadcaster-secret` or delete the Secret, then `kubectl rollout restart deployment/broadcaster -n project`. The broadcasters keep running and log `NOTIFICATION_SKIPPED`.
+- **At the end of the course**, before the cluster is deleted: `helm uninstall nats -n nats --kube-context "$GKE_CTX"` and `kubectl --context "$GKE_CTX" delete namespace nats`. NATS has no disks, so nothing else stays. The `broadcaster` images in Artifact Registry are deleted with the repository `dwk-project`.
+
+### Risks
+
+| Risk | What happens / what is done |
+| --- | --- |
+| Not enough memory for the branch test | Pods `Pending`, the workflow fails at `rollout status`. Check first (step 0) |
+| NATS is not installed before the push | The broadcasters stay not Ready and the workflow fails at `rollout status`; the todos still work |
+| NATS has no authentication | Only a `ClusterIP` Service, no public address. Any pod in the cluster could publish; acceptable for the course cluster |
+| NATS pod restarts | The clients reconnect by themselves; events in that moment can be lost, never doubled |
+| The queue name or the subject is changed later | During the update old and new pods would be two groups and send twice. They are fixed in the manifest; change them only with all replicas stopped |
+| The webhook URL leaks | It is only in the Secret, never logged (only the host). Delete it on webhook.site after the test |
+| Todo texts go to a third party | Only invented todos while webhook.site is used; clean up afterwards (above) |
+
+### Rollback
+
+In GitHub Desktop: **History → the commit of exercise 4.6 → Revert changes in commit**, then push `main`. The Deployment `broadcaster` is not deleted by a revert (the workflow only applies); delete it by hand if needed: `kubectl --context "$GKE_CTX" delete deployment broadcaster -n project`. Quick rollback of the backend only: `kubectl --context "$GKE_CTX" rollout undo deployment/todo-backend -n project`. The database is not changed by exercise 4.6.

@@ -1,0 +1,79 @@
+# Exercise 4.6: the broadcaster. It gets the todo events from NATS and sends
+# each one to an external HTTP service, {"user": "bot", "message": "..."}.
+# All 6 replicas are in the NATS queue group broadcaster, so every event is
+# sent by only one of them. See ../README.md, "Broadcaster (exercise 4.6)".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broadcaster
+spec:
+  replicas: 6
+  selector:
+    matchLabels:
+      app: broadcaster
+  template:
+    metadata:
+      labels:
+        app: broadcaster
+    spec:
+      containers:
+        - name: broadcaster
+          # The tag is set in ../kustomization.yaml
+          image: ingadivra/broadcaster
+          # Small, because 6 replicas must fit on two e2-small nodes. Idle a
+          # Node.js app here uses about 13-18Mi (exercise 3.11), so the request
+          # is a little above that; the limit leaves room for peaks.
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 96Mi
+          env:
+            - name: PORT
+              value: "3000"
+            - name: NATS_URL
+              value: nats://nats.nats.svc.cluster.local:4222
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # The same subject as todo-backend in this namespace
+            - name: NATS_SUBJECT
+              value: todos.$(POD_NAMESPACE)
+            # The same in every replica and every version: one group, so one
+            # notification per event, also while old and new pods both run
+            - name: NATS_QUEUE
+              value: broadcaster
+            # The external service. It is a credential (a webhook URL has a
+            # token in it), so it comes from a Secret made by hand and is never
+            # in git. Without the Secret the broadcaster runs and only logs
+            # NOTIFICATION_SKIPPED. A changed Secret needs
+            # kubectl rollout restart deployment/broadcaster.
+            - name: BROADCASTER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: broadcaster-secret
+                  key: BROADCASTER_URL
+                  optional: true
+          # Readiness: connected to NATS and in the queue group. There is no
+          # Service, so this only tells the rollout that the pod works.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 3000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          # Liveness: the process answers. A NATS outage does not restart it;
+          # the client reconnects by itself.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3

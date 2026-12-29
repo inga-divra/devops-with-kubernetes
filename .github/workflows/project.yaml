@@ -25,6 +25,7 @@ on:
       - 'the_project/**'
       - 'todo_backend/**'
       - 'todo_cronjob/**'
+      - 'broadcaster/**'
       - 'project/**'
       - '.github/workflows/project.yaml'
       - '!**/*.md'
@@ -123,6 +124,7 @@ jobs:
           echo "FRONTEND_IMAGE=$IMAGE_BASE/the-project:$TAG" >> "$GITHUB_ENV"
           echo "BACKEND_IMAGE=$IMAGE_BASE/todo-backend:$TAG" >> "$GITHUB_ENV"
           echo "CRONJOB_IMAGE=$IMAGE_BASE/todo-cronjob:$TAG" >> "$GITHUB_ENV"
+          echo "BROADCASTER_IMAGE=$IMAGE_BASE/broadcaster:$TAG" >> "$GITHUB_ENV"
 
       # The runner is linux/amd64, the same as the GKE nodes
       - name: Build
@@ -130,12 +132,14 @@ jobs:
           docker build --tag "$FRONTEND_IMAGE" the_project
           docker build --tag "$BACKEND_IMAGE" todo_backend
           docker build --tag "$CRONJOB_IMAGE" todo_cronjob
+          docker build --tag "$BROADCASTER_IMAGE" broadcaster
 
       - name: Publish
         run: |
           docker push "$FRONTEND_IMAGE"
           docker push "$BACKEND_IMAGE"
           docker push "$CRONJOB_IMAGE"
+          docker push "$BROADCASTER_IMAGE"
 
       # Only for branches other than main; the namespace project, its Secret
       # and its RoleBinding were made by hand and are not touched.
@@ -173,6 +177,15 @@ jobs:
               --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD"
           fi
 
+          # Exercise 4.6: in a branch the broadcaster first sends to the test
+          # receiver of the branch (no credentials, nothing leaves the
+          # cluster). Made only if missing, so a webhook.site URL put in by
+          # hand for a test is kept. In project the Secret is made by hand.
+          if ! kubectl get secret broadcaster-secret -n "$NAMESPACE" > /dev/null 2>&1; then
+            kubectl create secret generic broadcaster-secret -n "$NAMESPACE" \
+              --from-literal=BROADCASTER_URL=http://notification-receiver-svc/notify
+          fi
+
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v2
 
@@ -187,6 +200,8 @@ jobs:
           if [[ "$NAMESPACE" != project ]]; then
             kustomize edit add patch --kind CronJob --name todo-backup \
               --patch '[{"op": "add", "path": "/spec/suspend", "value": true}]'
+            # Exercise 4.6: the test receiver, only in branch environments
+            kustomize edit add resource manifests-test/notification-receiver.yaml
           fi
           # Exercise 4.2: the ConfigMap has BREAK_ENABLED "false". Here the
           # Deployment gets BREAK_ENABLED "true" in its own env, which wins over
@@ -200,7 +215,8 @@ jobs:
           kustomize edit set image \
             "ingadivra/the-project=$FRONTEND_IMAGE" \
             "ingadivra/todo-backend=$BACKEND_IMAGE" \
-            "ingadivra/todo-cronjob=$CRONJOB_IMAGE"
+            "ingadivra/todo-cronjob=$CRONJOB_IMAGE" \
+            "ingadivra/broadcaster=$BROADCASTER_IMAGE"
           kustomize build . | kubectl apply -f -
 
       - name: Wait for the rollout
@@ -210,6 +226,12 @@ jobs:
           kubectl rollout status statefulset/todo-postgres -n "$NAMESPACE" --timeout=300s
           kubectl rollout status deployment/todo-backend -n "$NAMESPACE" --timeout=300s
           kubectl rollout status deployment/the-project -n "$NAMESPACE" --timeout=300s
+          # Exercise 4.6: ready only when connected to NATS, so a missing NATS
+          # (namespace nats) or pods that do not fit on the nodes fail the run
+          kubectl rollout status deployment/broadcaster -n "$NAMESPACE" --timeout=300s
+          if [[ "$NAMESPACE" != project ]]; then
+            kubectl rollout status deployment/notification-receiver -n "$NAMESPACE" --timeout=300s
+          fi
           kubectl get deployment,cronjob -n "$NAMESPACE" -o wide
           kubectl get pods,svc,pvc -n "$NAMESPACE"
 

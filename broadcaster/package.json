@@ -1,0 +1,17 @@
+{
+  "name": "broadcaster",
+  "version": "4.6.0",
+  "private": true,
+  "description": "Sends the todo events of the course project from NATS to an external HTTP service",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "receiver": "node receiver.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@nats-io/transport-node": "^3.5.0"
+  }
+}
