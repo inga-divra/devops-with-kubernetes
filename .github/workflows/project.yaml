@@ -15,6 +15,16 @@
 # Secret and both PersistentVolumeClaims are kept.
 # Setup: project/README.md, sections "Automatic deployment (exercise 3.6)" and
 # "Separate environment for each branch (exercise 3.7)".
+#
+# Exercise 4.8, GitOps for main: for main, step 3 is replaced. The workflow
+# does not touch the cluster at all (it does not even get GKE credentials);
+# it writes the new image tags to gitops/project-main/kustomization.yaml and
+# commits that to main as github-actions[bot]. Argo CD in the cluster deploys
+# it. So only Argo CD changes the namespace project, and only this workflow
+# changes the branch namespaces.
+# No endless loop: the commit is pushed with GITHUB_TOKEN (GitHub starts no
+# workflow for it), gitops/ is not in the paths below, and the message ends
+# with [skip ci]. See project/README.md, "GitOps with Argo CD (exercise 4.8)".
 name: Deploy the project to GKE
 
 on:
@@ -29,20 +39,18 @@ on:
       - 'project/**'
       - '.github/workflows/project.yaml'
       - '!**/*.md'
-  # Run by hand from the Actions tab, for any branch
+      # Exercise 4.8: setup files applied by hand, not part of a deployment
+      - '!project/argocd/**'
+      - '!project/cluster-setup/**'
+  # Run by hand from the Actions tab, for any branch. Exercise 4.8: the input
+  # enable_break of exercise 4.2 is gone; Argo CD (selfHeal) would undo the
+  # button in main at once. Branch environments always have the button.
   workflow_dispatch:
-    inputs:
-      # Exercise 4.2: branch environments always get the button. For main it
-      # is off, unless this box is ticked for a controlled demonstration.
-      # The next push or run without the box turns it off again.
-      enable_break:
-        description: 'Exercise 4.2: show the "break the app" button in main (namespace project)'
-        type: boolean
-        default: false
 
-# id-token: write lets the job get a GitHub OIDC token for Google Cloud
+# id-token: write lets the job get a GitHub OIDC token for Google Cloud.
+# contents: write lets it push the commit of the new image tags (main only).
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 # Two deployments of the same branch never run at the same time; a new one
@@ -60,9 +68,10 @@ env:
   NAMESPACE: ${{ github.ref_name == 'main' && 'project' || github.ref_name }}
   # For example main-<sha> or my-branch-<sha>: every image tag is used once
   TAG: ${{ github.ref_name }}-${{ github.sha }}
-  # Exercise 4.2: "true" in every branch environment; in main only when the
-  # workflow is run by hand with enable_break ticked. A push to main: "false".
-  BREAK_ENABLED: ${{ (github.ref_name != 'main' || inputs.enable_break == true) && 'true' || 'false' }}
+  # Exercise 4.2: "true" in every branch environment, never in main
+  BREAK_ENABLED: ${{ github.ref_name != 'main' && 'true' || 'false' }}
+  # Exercise 4.8: the overlay of main that Argo CD deploys
+  GITOPS_DIR: gitops/project-main
 
 defaults:
   run:
@@ -94,8 +103,11 @@ jobs:
             exit 1
           fi
 
+      # Full history, so the rebase before the push of main always works
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
@@ -109,7 +121,10 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud --quiet auth configure-docker "$REGISTRY"
 
+      # Exercise 4.8: branches only. A run for main has no access to the
+      # cluster, so it can never change what Argo CD manages.
       - name: Get GKE credentials
+        if: github.ref_name != 'main'
         uses: google-github-actions/get-gke-credentials@v2
         with:
           cluster_name: ${{ env.GKE_CLUSTER }}
@@ -189,8 +204,10 @@ jobs:
       - name: Set up Kustomize
         uses: imranismail/setup-kustomize@v2
 
-      # Changes kustomization.yaml only in the runner, nothing is committed
+      # Changes kustomization.yaml only in the runner, nothing is committed.
+      # Exercise 4.8: branches only; main is deployed by Argo CD.
       - name: Deploy
+        if: github.ref_name != 'main'
         working-directory: project
         run: |
           kustomize edit set namespace "$NAMESPACE"
@@ -220,6 +237,7 @@ jobs:
           kustomize build . | kubectl apply -f -
 
       - name: Wait for the rollout
+        if: github.ref_name != 'main'
         run: |
           # Exercise 3.11: also PostgreSQL, so a pod that cannot be scheduled
           # with its resource requests (Pending) fails the run
@@ -237,6 +255,7 @@ jobs:
 
       # A new LoadBalancer gets its IP address in about a minute
       - name: Show the address
+        if: github.ref_name != 'main'
         run: |
           IP=""
           for _ in $(seq 1 36); do
@@ -247,3 +266,40 @@ jobs:
           done
           echo "Branch $GITHUB_REF_NAME, namespace $NAMESPACE: http://${IP:-pending}/ (break button: $BREAK_ENABLED)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Exercise 4.8, main only: GitOps. Writes the tags of the images built
+      # above into the overlay of main and commits it; Argo CD deploys it.
+      # Only the four newTag lines change.
+      - name: Update the GitOps manifests of main
+        if: github.ref_name == 'main'
+        run: |
+          (
+            cd "$GITOPS_DIR"
+            kustomize edit set image \
+              "ingadivra/the-project=$FRONTEND_IMAGE" \
+              "ingadivra/todo-backend=$BACKEND_IMAGE" \
+              "ingadivra/todo-cronjob=$CRONJOB_IMAGE" \
+              "ingadivra/broadcaster=$BROADCASTER_IMAGE"
+            kustomize build . > /dev/null
+          )
+          git diff -- "$GITOPS_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$GITOPS_DIR/kustomization.yaml"
+          if git diff --cached --quiet; then
+            echo "The tags are already $TAG, nothing to commit"
+            exit 0
+          fi
+          git commit -m "Update project images to ${GITHUB_SHA::7} [skip ci]"
+          # main may have moved on while the images were built: rebase onto it
+          for attempt in 1 2 3; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              echo "main: images $TAG committed to $GITOPS_DIR, Argo CD deploys them within a few minutes" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push failed (attempt $attempt), trying again"
+            sleep 5
+          done
+          echo "::error::could not push the new image tags to main"
+          exit 1

@@ -1,0 +1,47 @@
+# Exercise 4.8: the Argo CD Application for the project on the branch main in
+# GKE. Applied once, by hand, after Argo CD Core is installed
+# (../cluster-setup/argocd) and after the first workflow run on main has
+# written the image tags to gitops/project-main:
+#
+#   kubectl --context "$GKE_CTX" apply -f project/argocd/application.yaml
+#
+# Argo CD reads gitops/project-main on main from the public GitHub repository
+# (no credentials) and applies it to the namespace project, about every 3
+# minutes. From then on Argo CD is the only one that changes the namespace
+# project; the GitHub Actions workflow only builds images and commits tags.
+#
+# Safety for the data:
+#   - prune: false. A manifest removed from git is never deleted from the
+#     cluster, only shown as OutOfSync. The PVC the-project-claim and the
+#     StatefulSet todo-postgres also have Prune=false,Delete=false.
+#   - No resources-finalizer: deleting this Application stops GitOps but
+#     leaves everything running.
+#   - The Secrets todo-postgres-secret and broadcaster-secret are not in git,
+#     so Argo CD does not manage them and never changes or deletes them.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: project-main
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/inga-divra/devops-with-kubernetes.git
+    targetRevision: main
+    path: gitops/project-main
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: project
+  syncPolicy:
+    automated:
+      prune: false
+      # Undoes changes made by hand with kubectl in the namespace project
+      selfHeal: true
+    # A failed sync (for example a pod that does not fit on the nodes yet) is
+    # tried again a few times
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

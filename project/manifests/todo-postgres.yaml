@@ -19,6 +19,11 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: todo-postgres
+  annotations:
+    # Exercise 4.8: Argo CD never prunes or deletes the database. Its data
+    # claim comes from volumeClaimTemplates; Argo CD does not track that claim
+    # at all, and the StatefulSet keeps it when it is deleted.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   serviceName: todo-postgres-svc
   replicas: 1
