@@ -25,6 +25,6 @@ resources:
 - ingress.yaml
 images:
 - name: ingadivra/log-output-reader
-  newTag: 71111423b6eca8daee2cd28199fb00d2415d331a
+  newTag: fcda4b689878b11883f4b855f97540a664ec4d83
 - name: ingadivra/log-output-writer
-  newTag: 71111423b6eca8daee2cd28199fb00d2415d331a
+  newTag: fcda4b689878b11883f4b855f97540a664ec4d83
