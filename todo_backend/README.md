@@ -293,7 +293,7 @@ The old todos are still there: open http://localhost:8081/ or run `curl -s http:
 
 ## Health checks (exercise 4.2)
 
-In GKE ([../project/manifests/todo-backend-deployment.yaml](../project/manifests/todo-backend-deployment.yaml)) the Deployment has two probes. They check different things on purpose:
+In GKE ([../project/manifests/todo-backend-deployment.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/todo-backend-deployment.yaml)) the Deployment has two probes. They check different things on purpose:
 
 | Probe | Path | Checks | When it fails |
 | --- | --- | --- | --- |

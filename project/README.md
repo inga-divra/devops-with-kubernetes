@@ -1,6 +1,8 @@
 # The project in Google Kubernetes Engine with Kustomize (exercise 3.5)
 
-The whole project (Todo app) is deployed with one command, `kubectl apply -k project`, from [kustomization.yaml](kustomization.yaml):
+> **Exercise 4.10:** the Kubernetes and GitOps configuration of the project (`kustomization.yaml`, `manifests/`, `manifests-test/`, `argocd/`, `cluster-setup/` and `gitops/`) moved to its own repository, [inga-divra/dwk-project-config](https://github.com/inga-divra/dwk-project-config), with the same paths. Links to those files below point there. This README stays the documentation of every step; see [Separate code and configuration repositories (exercise 4.10)](#separate-code-and-configuration-repositories-exercise-410).
+
+The whole project (Todo app) is deployed with one command, `kubectl apply -k project`, from [kustomization.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/kustomization.yaml):
 
 | Part | Resources | Image |
 | --- | --- | --- |
@@ -9,7 +11,7 @@ The whole project (Todo app) is deployed with one command, `kubectl apply -k pro
 | Database | StatefulSet `todo-postgres`, headless Service `todo-postgres-svc` | `postgres:17` |
 | Wikipedia todos ([../todo_cronjob](../todo_cronjob)) | CronJob `todo-cronjob`, every hour | `ingadivra/todo-cronjob:3.5` |
 
-Kustomize sets the namespace `project` for every resource and the image tags (`images:` in `kustomization.yaml`). The manifests in [manifests](manifests) have no namespace and no image tag of their own.
+Kustomize sets the namespace `project` for every resource and the image tags (`images:` in `kustomization.yaml`). The manifests in [manifests](https://github.com/inga-divra/dwk-project-config/tree/main/project/manifests) have no namespace and no image tag of their own.
 
 The Secret `todo-postgres-secret` is not in the repository, because the repository is public. It is created by hand (step 3).
 
@@ -461,7 +463,7 @@ A branch environment has all parts of the project: the frontend with its own Loa
 | Service account `github-project-deployer` | ClusterRole `edit` (RoleBinding made by the workflow) | each branch namespace only | deploy the project there |
 | GitHub Actions of `inga-divra/devops-with-kubernetes` on any branch (`refs/heads/*`) | Workload Identity provider condition | the provider `github-provider` | log in from every branch, not only from `main` |
 
-The service account does not get `cluster-admin` and does not get `edit` in all namespaces. It cannot change namespaces (from exercise 3.8 it can delete only branch namespaces, see below). Two ValidatingAdmissionPolicies in [cluster-setup/github-deployer-branches.yaml](cluster-setup/github-deployer-branches.yaml) close the remaining gaps: a namespace created by the service account must have the label `dwk-environment=branch`, and a RoleBinding created by the service account must be in such a namespace, must point to `edit` and must name only the service account itself. So it can never give itself rights in `kube-system`, `default` or any namespace it did not create for a branch.
+The service account does not get `cluster-admin` and does not get `edit` in all namespaces. It cannot change namespaces (from exercise 3.8 it can delete only branch namespaces, see below). Two ValidatingAdmissionPolicies in [cluster-setup/github-deployer-branches.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/cluster-setup/github-deployer-branches.yaml) close the remaining gaps: a namespace created by the service account must have the label `dwk-environment=branch`, and a RoleBinding created by the service account must be in such a namespace, must point to `edit` and must name only the service account itself. So it can never give itself rights in `kube-system`, `default` or any namespace it did not create for a branch.
 
 Do steps 1–3 before the first push of a branch other than `main`. A push to `main` works without them.
 
@@ -721,7 +723,7 @@ The `delete` workflow runs only if it is on `main`, so push it before deleting a
 The Todo backend needs PostgreSQL. There are two common ways to run it next to a GKE cluster:
 
 - **DBaaS:** Google Cloud SQL for PostgreSQL, a database managed by Google outside the cluster.
-- **DIY (do it yourself):** what this project uses now. A `postgres:17` StatefulSet in the cluster ([manifests/todo-postgres.yaml](manifests/todo-postgres.yaml)) whose data lives on a PersistentVolumeClaim, for which GKE creates a Persistent Disk (StorageClass `standard-rwo`).
+- **DIY (do it yourself):** what this project uses now. A `postgres:17` StatefulSet in the cluster ([manifests/todo-postgres.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/todo-postgres.yaml)) whose data lives on a PersistentVolumeClaim, for which GKE creates a Persistent Disk (StorageClass `standard-rwo`).
 
 ### Comparison
 
@@ -781,7 +783,7 @@ With both options, **a backup is only as good as the last restore test**. A back
 
 ## Daily database backup to Cloud Storage (exercise 3.10)
 
-The CronJob `todo-backup` ([manifests/todo-backup-cronjob.yaml](manifests/todo-backup-cronjob.yaml)) backs up the todo database once every 24 hours, at 02:00 UTC (`schedule: "0 2 * * *"`, `timeZone: Etc/UTC`), to the Cloud Storage bucket `gs://PROJECT_ID-todo-backups`. It runs as the Kubernetes ServiceAccount `todo-backup` ([manifests/todo-backup-serviceaccount.yaml](manifests/todo-backup-serviceaccount.yaml)). Both are part of the Kustomization, so the deployment workflow creates them. The hourly CronJob `todo-cronjob` is not changed.
+The CronJob `todo-backup` ([manifests/todo-backup-cronjob.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/todo-backup-cronjob.yaml)) backs up the todo database once every 24 hours, at 02:00 UTC (`schedule: "0 2 * * *"`, `timeZone: Etc/UTC`), to the Cloud Storage bucket `gs://PROJECT_ID-todo-backups`. It runs as the Kubernetes ServiceAccount `todo-backup` ([manifests/todo-backup-serviceaccount.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/todo-backup-serviceaccount.yaml)). Both are part of the Kustomization, so the deployment workflow creates them. The hourly CronJob `todo-cronjob` is not changed.
 
 Each run is one pod with two steps:
 
@@ -902,7 +904,7 @@ The bucket and its backups are not part of the cluster and stay. A new cluster n
 
 ## Resource requests and limits (exercise 3.11)
 
-Every container of the project now has CPU and memory `requests` and `limits`. They are in the manifests in [manifests](manifests), so they are the same in `project` and in every branch namespace. The k3d manifests of the earlier exercises are not changed.
+Every container of the project now has CPU and memory `requests` and `limits`. They are in the manifests in [manifests](https://github.com/inga-divra/dwk-project-config/tree/main/project/manifests), so they are the same in `project` and in every branch namespace. The k3d manifests of the earlier exercises are not changed.
 
 - **Request:** what the scheduler reserves for the container on a node. A pod is only started on a node that still has this much unreserved.
 - **Limit:** the most the container may use. Above the CPU limit it is slowed down (throttled); above the memory limit it is killed (`OOMKilled`) and restarted.
@@ -1044,7 +1046,7 @@ The frontend and the backend now have their own health endpoints, and both Deplo
 
 Readiness is a chain, the same idea as in exercise 4.1: when PostgreSQL does not answer, `todo-backend` is not Ready, so its Service has no endpoints, so `the-project` is not Ready either. When the database is back, both become Ready again without a restart. Liveness is not a chain: each app checks only itself.
 
-The probes are in [manifests/todo-backend-deployment.yaml](manifests/todo-backend-deployment.yaml) and [manifests/the-project-deployment.yaml](manifests/the-project-deployment.yaml). PostgreSQL, the CronJobs, the backup, the resources, the Services and both PersistentVolumeClaims are not changed. Successful probe requests are not logged by `todo-backend`, so the logs of exercise 3.12 do not fill up with them.
+The probes are in [manifests/todo-backend-deployment.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/todo-backend-deployment.yaml) and [manifests/the-project-deployment.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/the-project-deployment.yaml). PostgreSQL, the CronJobs, the backup, the resources, the Services and both PersistentVolumeClaims are not changed. Successful probe requests are not logged by `todo-backend`, so the logs of exercise 3.12 do not fill up with them.
 
 ### The break button
 
@@ -1064,7 +1066,7 @@ The button has **no authentication**: whoever can open the page can press it, or
 
 | Environment | `BREAK_ENABLED` | Why |
 | --- | --- | --- |
-| `main`, namespace `project` (the public Todo app), on every push | `"false"`: no button, `POST /break` answers `404` | the value in [manifests/the-project-configmap.yaml](manifests/the-project-configmap.yaml) |
+| `main`, namespace `project` (the public Todo app), on every push | `"false"`: no button, `POST /break` answers `404` | the value in [manifests/the-project-configmap.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/the-project-configmap.yaml) |
 | a branch environment (exercise 3.7), namespace = branch name | `"true"` | the workflow adds `BREAK_ENABLED=true` to the env of the `the-project` Deployment |
 | `main`, run by hand with **enable_break** ticked (exercises 4.2–4.7 only, removed in [4.8](#gitops-with-argo-cd-exercise-48)) | `"true"` until the next push or run without the box | for a controlled demonstration only |
 
@@ -1251,9 +1253,9 @@ the-project ──> todo-backend ──todos.<namespace>──> NATS (namespace 
 
 - **todo-backend** publishes one event to NATS after the change is saved in PostgreSQL. A repeated `PUT` that changes nothing sends no event. NATS is not needed for the todos: without it only the event is lost. Details in [../todo_backend/README.md](../todo_backend/README.md#todo-events-to-nats-exercise-46).
 - **broadcaster** (Deployment, **6 replicas**) subscribes in the NATS **queue group** `broadcaster`, so NATS gives each event to only one replica, and sends `{"user": "bot", "message": "A todo was created: Buy milk"}` to `BROADCASTER_URL` (the "Generic" service of the exercise). No retries: a message can be lost, but is never sent twice. Details in [../broadcaster/README.md](../broadcaster/README.md).
-- **NATS** (one server, Core NATS only, no JetStream, no PersistentVolumeClaim) runs once for the whole cluster in the namespace `nats`, installed by hand with Helm ([cluster-setup/nats-values.yaml](cluster-setup/nats-values.yaml)). The deployment workflow cannot install it: it may only edit `project` and the branch namespaces. The subject has the namespace in it (`todos.project`, `todos.ex-4-6`), so a branch and `main` never get each other's events.
+- **NATS** (one server, Core NATS only, no JetStream, no PersistentVolumeClaim) runs once for the whole cluster in the namespace `nats`, installed by hand with Helm ([cluster-setup/nats-values.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/cluster-setup/nats-values.yaml)). The deployment workflow cannot install it: it may only edit `project` and the branch namespaces. The subject has the namespace in it (`todos.project`, `todos.ex-4-6`), so a branch and `main` never get each other's events.
 - **`BROADCASTER_URL`** is the external service. It is a credential (a webhook URL contains a token), so it is only in the Secret `broadcaster-secret`, made by hand, never in git and never logged. Without the Secret the broadcaster runs and only logs `NOTIFICATION_SKIPPED`.
-- **notification-receiver**, for tests only: a small receiver inside the cluster ([manifests-test](manifests-test/notification-receiver.yaml)). The workflow adds it **only to branch environments**, never to `project`, and points the broadcaster of a new branch to it (`http://notification-receiver-svc/notify`), so a branch sends nothing out of the cluster until a test URL is put in by hand. It logs `DUPLICATE_NOTIFICATION` when the same event comes twice.
+- **notification-receiver**, for tests only: a small receiver inside the cluster ([manifests-test](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests-test/notification-receiver.yaml)). The workflow adds it **only to branch environments**, never to `project`, and points the broadcaster of a new branch to it (`http://notification-receiver-svc/notify`), so a branch sends nothing out of the cluster until a test URL is put in by hand. It logs `DUPLICATE_NOTIFICATION` when the same event comes twice.
 
 Changes in the workflow: it builds and pushes a fourth image (`broadcaster`), deploys it, waits for `rollout status deployment/broadcaster` (and the receiver in branches), and in a branch creates the receiver Secret if it is missing. Not changed: PostgreSQL and its Secret, both PersistentVolumeClaims, both CronJobs and the backup, the frontend, the health probes of exercise 4.2, and the break button (off in `main`).
 
@@ -1416,7 +1418,7 @@ Files:
 | --- | --- |
 | [gitops/project-main/kustomization.yaml](https://github.com/inga-divra/devops-with-kubernetes/blob/4.8/gitops/project-main/kustomization.yaml) | The overlay Argo CD deploys: the base `project/` plus the Artifact Registry images of `main`. The only file the workflow commits (four `newTag` lines). Outside `project/`, because kustomize does not allow a base to contain its own overlay |
 | [argocd/application.yaml](https://github.com/inga-divra/devops-with-kubernetes/blob/4.8/project/argocd/application.yaml) | The Application `project-main`: `gitops/project-main` on `main` → namespace `project`, `selfHeal: true`, **`prune: false`**, retries, no finalizer |
-| [cluster-setup/argocd](cluster-setup/argocd) | Argo CD Core v3.6.7 with resource requests and limits, and the AppProject `default` ([appproject-default.yaml](cluster-setup/argocd/appproject-default.yaml)) |
+| [cluster-setup/argocd](https://github.com/inga-divra/dwk-project-config/tree/main/project/cluster-setup/argocd) | Argo CD Core v3.6.7 with resource requests and limits, and the AppProject `default` ([appproject-default.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/cluster-setup/argocd/appproject-default.yaml)) |
 | [../.github/workflows/project.yaml](../.github/workflows/project.yaml) | For `main`: build, push, commit the tags. For branches: unchanged |
 
 The branch environments (exercises 3.7, 3.8, 4.2, 4.6) work as before, from the same base `project/`.
@@ -1428,7 +1430,7 @@ The branch environments (exercises 3.7, 3.8, 4.2, 4.6) work as before, from the 
 - **Secrets** (`todo-postgres-secret`, `broadcaster-secret`) are not in git, so Argo CD does not manage, change or delete them.
 - **`prune: false`** for the whole Application: a manifest removed from git is never deleted from the cluster, only shown as `OutOfSync`. In addition, the PVC `the-project-claim` and the StatefulSet `todo-postgres` have `argocd.argoproj.io/sync-options: Prune=false,Delete=false`. The database claim comes from `volumeClaimTemplates`; Argo CD does not track it at all.
 - **No finalizer**: deleting the Application leaves everything running.
-- **The AppProject `default` allows little:** only this repository as the source, only the namespace `project` in this cluster as the destination, and no cluster-scoped resources (`clusterResourceWhitelist: []`). The project has none. A wrong path or a wrong namespace in the Application is refused, not applied. Argo CD Core does not create this project by itself (only the API server of the full install does), so it is in [cluster-setup/argocd/appproject-default.yaml](cluster-setup/argocd/appproject-default.yaml).
+- **The AppProject `default` allows little:** only this repository as the source, only the namespace `project` in this cluster as the destination, and no cluster-scoped resources (`clusterResourceWhitelist: []`). The project has none. A wrong path or a wrong namespace in the Application is refused, not applied. Argo CD Core does not create this project by itself (only the API server of the full install does), so it is in [cluster-setup/argocd/appproject-default.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/cluster-setup/argocd/appproject-default.yaml).
 - **The same manifests as before.** `kubectl kustomize gitops/project-main` is identical to what the workflow applied for `main`, except for the two annotations above (metadata only, no pod restart). Argo CD applies with `kubectl apply` too, so it takes over the existing resources without recreating them.
 - **Disks**: both PersistentVolumes were switched to `reclaimPolicy: Retain` by hand before the migration (the GKE default `Delete` would delete the disk with its claim). The daily backup to Cloud Storage keeps running (`todo-backup`, 02:00 UTC).
 
@@ -1524,7 +1526,7 @@ The project has two environments in GKE, each in its own namespace, both deploye
 | --- | --- | --- |
 | Namespace | `project` (the same as in exercises 3.5–4.8: its PostgreSQL, data, disks and public IP stay) | `staging` (new, test data only) |
 | Updated by | **a Git tag** (any tag, for example a release `4.9`) | **every commit to `main`** that changes the project |
-| What Argo CD deploys | [../gitops/production/manifests.yaml](../gitops/production/manifests.yaml): fully rendered manifests of the tagged commit | [../gitops/staging](../gitops/staging): the base `project/` of `main` plus staging patches |
+| What Argo CD deploys | [../gitops/production/manifests.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/gitops/production/manifests.yaml): fully rendered manifests of the tagged commit | [../gitops/staging](https://github.com/inga-divra/dwk-project-config/tree/main/gitops/staging): the base `project/` of `main` plus staging patches |
 | Application, AppProject | `todo-production`, `default` (only the namespace `project`) | `todo-staging`, `staging` (only the namespace `staging`) |
 | Broadcaster | 6 replicas, sends to `BROADCASTER_URL` from the Secret `broadcaster-secret` (if it exists) | 1 replica, `BROADCASTER_MODE=log`: logs every message and **sends nothing**; `BROADCASTER_URL` is removed |
 | Database backup | `todo-backup`, daily to Cloud Storage | **none** (CronJob and its ServiceAccount removed) |
@@ -1546,7 +1548,7 @@ Branch environments (exercises 3.7, 3.8) are unchanged: a push to another branch
 
 Runs for `main` and tags get no GKE credentials and never run kubectl; only Argo CD changes `staging` and `project`.
 
-**Why production is a rendered snapshot:** an overlay with `resources: ../../project` on `main` would let every change of the base manifests in `main` reach production without a tag. `manifests.yaml` refers to nothing else in git, so production changes only when a tag run writes a new snapshot. Before it commits, the run checks that every object is in the namespace `project` and that there is no Secret. The template [../gitops/production-template](../gitops/production-template) is never read by Argo CD.
+**Why production is a rendered snapshot:** an overlay with `resources: ../../project` on `main` would let every change of the base manifests in `main` reach production without a tag. `manifests.yaml` refers to nothing else in git, so production changes only when a tag run writes a new snapshot. Before it commits, the run checks that every object is in the namespace `project` and that there is no Secret. The template [../gitops/production-template](https://github.com/inga-divra/dwk-project-config/tree/main/gitops/production-template) is never read by Argo CD.
 
 A tag older than exercise 4.9 (without `gitops/production-template`) fails the run with a clear error and changes nothing. Running the workflow by hand for a tag (**Run workflow**, choose the tag) deploys that tag again.
 
@@ -1655,3 +1657,79 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://$(kubectl --context "$G
 - **Production to an earlier release:** run the workflow by hand for the earlier tag (**Actions → Deploy the project to GKE → Run workflow**, choose the tag), or revert the `Deploy … to production` commit.
 - **Remove staging:** `kubectl --context "$GKE_CTX" delete application todo-staging -n argocd`, then `kubectl --context "$GKE_CTX" delete namespace staging` (its disks are deleted with it; test data only).
 - The production PersistentVolumes stay `Retain`, and the backups are in Cloud Storage.
+
+## Separate code and configuration repositories (exercise 4.10)
+
+| Repository | Contents |
+| --- | --- |
+| **inga-divra/devops-with-kubernetes** (this one) | the code of the project (`the_project`, `todo_backend`, `todo_cronjob`, `broadcaster`), the workflow [project.yaml](../.github/workflows/project.yaml) that builds the images, this documentation, all other exercises |
+| [inga-divra/dwk-project-config](https://github.com/inga-divra/dwk-project-config) | what runs in GKE: the base `project/`, `gitops/staging`, `gitops/production-template`, `gitops/production/manifests.yaml`, the Argo CD Applications and AppProjects, the cluster setup. Same paths as here before. Public, no Secrets, no workflows |
+
+```text
+push to main  ─> job build-publish-deploy: 4 images main-<SHA> ─> job gitops: commit gitops/staging ──────────────> Argo CD: staging
+push tag X    ─> job build-publish-deploy: 4 images X-<SHA> ────> job gitops: commit gitops/production/manifests ─> Argo CD: project
+other branch  ─> job build-publish-deploy: images + kubectl apply of the base project/ of dwk-project-config ──────> its own namespace
+```
+
+The rules of exercise 4.9 stay: every commit to `main` updates staging, every Git tag updates production, production is a fully rendered snapshot. Only the place of the configuration changed.
+
+### Security
+
+- The workflow has `contents: read`: it never pushes to this repository.
+- The job **gitops** runs only for `main` and tags, after the images are pushed. It has no Google Cloud or GKE access. Its only credential is an SSH **deploy key** of `dwk-project-config` with write access, which can change nothing else (not this repository, not GKE, not Google Cloud).
+- The private key is the secret `CONFIG_REPO_DEPLOY_KEY` of the GitHub environment **`CONFIG_REPO`**, which allows only the branch `main` and tags. Runs of other branches cannot read it.
+- `dwk-project-config` has no workflows, so its commits start nothing: no loop. This repository gets no bot commits any more, so your local `main` is never behind after a deployment.
+- Branch environments check out `dwk-project-config` read-only (public, no credentials).
+
+### One-time setup
+
+1. **Deploy key.** Make a new key pair in a temporary folder, never in the repository:
+
+   ```bash
+   KEY_DIR=$(mktemp -d)
+   ssh-keygen -t ed25519 -N "" -C "dwk-project-config deploy key" -f "$KEY_DIR/deploy_key"
+   pbcopy < "$KEY_DIR/deploy_key.pub"      # the public key
+   ```
+
+   In **dwk-project-config → Settings → Deploy keys → Add deploy key**: title `devops-with-kubernetes workflow`, paste the key, tick **Allow write access**, **Add key**.
+2. **Environment and secret.** In **devops-with-kubernetes → Settings → Environments → New environment** `CONFIG_REPO`. **Deployment branches and tags → Selected branches and tags**, add the branch rule `main` and the tag rule (**Ref type: Tag**) `*`. Then **Environment secrets → Add environment secret**, name `CONFIG_REPO_DEPLOY_KEY`, value: the private key.
+
+   ```bash
+   pbcopy < "$KEY_DIR/deploy_key"          # the private key, paste it as the secret
+   rm -r "$KEY_DIR"; pbcopy < /dev/null    # delete both files and empty the clipboard
+   ```
+
+3. **Publish `dwk-project-config`** (GitHub Desktop: **Add local repository**, commit, **Publish**/**Push origin**).
+
+### Migration of Argo CD
+
+The Applications keep their names and paths; only `spec.source.repoURL` changes. The manifests in `dwk-project-config` are the same objects as before, so Argo CD finds nothing to change: no pod, PVC or StatefulSet is recreated. Do it **before** the merge of this exercise into `main` (the merge deletes `gitops/` here). In the folder of `dwk-project-config`:
+
+```bash
+GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
+kubectl --context "$GKE_CTX" get pods -n project; kubectl --context "$GKE_CTX" get pods -n staging     # note the ages
+kubectl --context "$GKE_CTX" apply -f project/cluster-setup/argocd/appproject-default.yaml -f project/cluster-setup/argocd/appproject-staging.yaml
+kubectl --context "$GKE_CTX" apply -f project/argocd/production.yaml -f project/argocd/staging.yaml
+kubectl --context "$GKE_CTX" get applications -n argocd \
+  -o custom-columns='NAME:.metadata.name,REPO:.spec.source.repoURL,REVISION:.status.sync.revision,SYNC:.status.sync.status,HEALTH:.status.health.status'
+kubectl --context "$GKE_CTX" get pods -n project; kubectl --context "$GKE_CTX" get pods -n staging     # the same ages
+```
+
+For the migration the AppProjects allow **both** repositories in `spec.sourceRepos`, so the Applications stay valid between the two `apply` commands (they still name the old repository until the second one). Destinations and `clusterResourceWhitelist: []` are unchanged.
+
+**After the migration, remove the old repository.** When both Applications show the new `REPO`, `Synced / Healthy` and the same pod ages, delete the line `https://github.com/inga-divra/devops-with-kubernetes.git` (and its comment) from both AppProjects in `dwk-project-config`, commit, and apply them again. The AppProjects are not managed by Argo CD, so only this `apply` changes them:
+
+```bash
+kubectl --context "$GKE_CTX" apply -f project/cluster-setup/argocd/appproject-default.yaml -f project/cluster-setup/argocd/appproject-staging.yaml
+kubectl --context "$GKE_CTX" get appprojects -n argocd -o custom-columns='NAME:.metadata.name,REPOS:.spec.sourceRepos'   # only dwk-project-config
+```
+
+### Tests
+
+1. **main → staging:** merge this exercise into `main`. The run has the jobs **Build, publish and deploy** and **Update the configuration repository**; `dwk-project-config` gets `Update staging images to inga-divra/devops-with-kubernetes@<sha>`, which changes only `gitops/staging/kustomization.yaml`, and staging gets the images `main-<sha>`. Production is unchanged.
+2. **tag → production:** the release `4.10` of this repository. `dwk-project-config` gets `Deploy 4.10 to production (…)`, which changes only `gitops/production/manifests.yaml`, and production gets the images `4.10-<sha>`. Check that the number of todos and the PVCs are unchanged and that `POST /break` answers `404`.
+3. Then make the release `4.10` in `dwk-project-config` too, so that it has the configuration of this exercise.
+
+### Rollback
+
+Apply the Applications and AppProjects of the tag [4.9](https://github.com/inga-divra/devops-with-kubernetes/tree/4.9/project) again (they name this repository, whose tag 4.9 still has every file), and revert the merge of this exercise. As before, `prune: false`, `Prune=false,Delete=false` and the `Retain` PersistentVolumes protect the data.

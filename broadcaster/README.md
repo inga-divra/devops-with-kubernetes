@@ -78,7 +78,7 @@ kubectl logs -l app=broadcaster -n <namespace> --prefix --tail=-1 \
 
 ## The test receiver
 
-[receiver.js](receiver.js) is a small Generic HTTP receiver for tests, in the same image (`node receiver.js`). The deployment workflow runs it only in branch environments, as the Deployment and Service `notification-receiver` ([../project/manifests-test](../project/manifests-test/notification-receiver.yaml)). It is not reachable from the internet and needs no credentials. It logs `NOTIFICATION_RECEIVED` for every notification and `DUPLICATE_NOTIFICATION` when an `X-Event-Id` comes a second time.
+[receiver.js](receiver.js) is a small Generic HTTP receiver for tests, in the same image (`node receiver.js`). The deployment workflow runs it only in branch environments, as the Deployment and Service `notification-receiver` ([../project/manifests-test](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests-test/notification-receiver.yaml)). It is not reachable from the internet and needs no credentials. It logs `NOTIFICATION_RECEIVED` for every notification and `DUPLICATE_NOTIFICATION` when an `X-Event-Id` comes a second time.
 
 The real external service is set with `BROADCASTER_URL`; see [project/README.md](../project/README.md#broadcaster-exercise-46) for the test with webhook.site.
 
