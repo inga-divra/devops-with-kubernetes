@@ -15,7 +15,7 @@ The source code has no hard-coded ports, URLs or file paths. All settings are en
 | `TODO_BACKEND_URL` | `http://todo-backend-svc:2347/todos` | ConfigMap `the-project-config` (`manifests/configmap.yaml`) |
 | `IMAGE_URL` | `https://picsum.photos/1200` | ConfigMap `the-project-config` |
 | `IMAGE_CACHE_MINUTES` | `10` | ConfigMap `the-project-config` |
-| `BREAK_ENABLED` | `false`; `true` in branch environments | ConfigMap `the-project-config`, GKE only ([../project/manifests/the-project-configmap.yaml](../project/manifests/the-project-configmap.yaml)); the deployment workflow sets `true` for branches, exercise 4.2 |
+| `BREAK_ENABLED` | `false`; `true` in branch environments | ConfigMap `the-project-config`, GKE only ([../project/manifests/the-project-configmap.yaml](https://github.com/inga-divra/dwk-project-config/blob/main/project/manifests/the-project-configmap.yaml)); the deployment workflow sets `true` for branches, exercise 4.2 |
 | `BREAK_COOLDOWN_SECONDS` | `300` | the same ConfigMap, exercise 4.2 |
 
 The k3d manifests in [manifests](manifests) do not have the two `BREAK_` variables, because they still use the older image `ingadivra/the-project:2.6`.

@@ -32,6 +32,15 @@
 # workflow for it) and gitops/ is not in the paths below. (Exercise 4.9: the
 # message has no [skip ci] any more, so that a Git tag on such a commit still
 # starts the production run.) See project/README.md, exercises 4.8 and 4.9.
+#
+# Exercise 4.10: the configuration is in its own repository,
+# inga-divra/dwk-project-config (the Kubernetes manifests, gitops/, the Argo CD
+# Applications). This repository has only the code. The GitOps commits of
+# main and tags go there (job gitops, with an SSH deploy key that can write
+# only to that repository); branch environments use its base project/. No
+# commit is made to this repository any more, and gitops/ above means
+# gitops/ of that repository. See project/README.md, "Separate code and
+# configuration repositories (exercise 4.10)".
 name: Deploy the project to GKE
 
 on:
@@ -47,21 +56,19 @@ on:
       - 'todo_backend/**'
       - 'todo_cronjob/**'
       - 'broadcaster/**'
-      - 'project/**'
+      # Exercise 4.10: the manifests are in inga-divra/dwk-project-config
       - '.github/workflows/project.yaml'
       - '!**/*.md'
-      # Exercise 4.8: setup files applied by hand, not part of a deployment
-      - '!project/argocd/**'
-      - '!project/cluster-setup/**'
   # Run by hand from the Actions tab, for any branch. Exercise 4.8: the input
   # enable_break of exercise 4.2 is gone; Argo CD (selfHeal) would undo the
   # button in main at once. Branch environments always have the button.
   workflow_dispatch:
 
 # id-token: write lets the job get a GitHub OIDC token for Google Cloud.
-# contents: write lets it push the GitOps commit to main (main and tags only).
+# Exercise 4.10: contents: read. Nothing is pushed to this repository; the
+# GitOps commits go to the configuration repository with its deploy key.
 permissions:
-  contents: write
+  contents: read
   id-token: write
 
 # Two deployments of the same branch never run at the same time; a new one
@@ -83,7 +90,11 @@ env:
   TAG: ${{ github.ref_name }}-${{ github.sha }}
   # Exercise 4.2: "true" in every branch environment, never in staging or production
   BREAK_ENABLED: ${{ github.ref_type == 'branch' && github.ref_name != 'main' && 'true' || 'false' }}
-  # Exercise 4.9: what Argo CD deploys
+  # Exercise 4.10: the configuration repository. IMAGE_BASE is where the
+  # images are pushed (not a secret: the same path is in its manifests).
+  CONFIG_REPO: inga-divra/dwk-project-config
+  IMAGE_BASE: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project
+  # Exercise 4.9: what Argo CD deploys, paths in the configuration repository
   STAGING_DIR: gitops/staging
   PRODUCTION_TEMPLATE: gitops/production-template
   PRODUCTION_SNAPSHOT: gitops/production/manifests.yaml
@@ -129,12 +140,9 @@ jobs:
             esac
           fi
 
-      # Full history, so the rebase before the push of main always works.
-      # For a tag this is the tagged commit.
+      # The code. For a tag this is the tagged commit.
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
@@ -229,13 +237,25 @@ jobs:
           fi
 
       - name: Set up Kustomize
+        if: env.ENVIRONMENT == 'branch'
         uses: imranismail/setup-kustomize@v2
+
+      # Exercise 4.10: the manifests of a branch environment come from main of
+      # the public configuration repository (read only, no credentials)
+      - name: Check out the configuration repository
+        if: env.ENVIRONMENT == 'branch'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CONFIG_REPO }}
+          ref: main
+          path: config
+          persist-credentials: false
 
       # Changes kustomization.yaml only in the runner, nothing is committed.
       # Exercises 4.8 and 4.9: branches only; Argo CD deploys the rest.
       - name: Deploy
         if: env.ENVIRONMENT == 'branch'
-        working-directory: project
+        working-directory: config/project
         run: |
           kustomize edit set namespace "$NAMESPACE"
           # Exercise 3.10: only main backs up its database to Cloud Storage.
@@ -294,6 +314,40 @@ jobs:
           echo "Branch $GITHUB_REF_NAME, namespace $NAMESPACE: http://${IP:-pending}/ (break button: $BREAK_ENABLED)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # Exercise 4.10: main and tags only, after the images are pushed. Writes them
+  # to the configuration repository, which Argo CD deploys. This job has no
+  # Google Cloud or GKE access and never runs kubectl; its only credential is
+  # the deploy key of the configuration repository.
+  gitops:
+    name: Update the configuration repository
+    needs: build-publish-deploy
+    if: github.ref_type == 'tag' || github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    # CONFIG_REPO_DEPLOY_KEY is a secret of this GitHub environment, which only
+    # the branch main and tags may use
+    environment: CONFIG_REPO
+
+    steps:
+      # main of the configuration repository, with the deploy key for the push
+      - name: Check out the configuration repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CONFIG_REPO }}
+          ref: main
+          ssh-key: ${{ secrets.CONFIG_REPO_DEPLOY_KEY }}
+          fetch-depth: 0
+
+      - name: Set up Kustomize
+        uses: imranismail/setup-kustomize@v2
+
+      # The same names the job build-publish-deploy pushed (TAG is the same)
+      - name: Set image names
+        run: |
+          echo "FRONTEND_IMAGE=$IMAGE_BASE/the-project:$TAG" >> "$GITHUB_ENV"
+          echo "BACKEND_IMAGE=$IMAGE_BASE/todo-backend:$TAG" >> "$GITHUB_ENV"
+          echo "CRONJOB_IMAGE=$IMAGE_BASE/todo-cronjob:$TAG" >> "$GITHUB_ENV"
+          echo "BROADCASTER_IMAGE=$IMAGE_BASE/broadcaster:$TAG" >> "$GITHUB_ENV"
+
       # Exercise 4.9, main only: staging. Writes the tags of the images built
       # above into the overlay of staging. Only the four newTag lines change.
       - name: Update the staging overlay
@@ -310,15 +364,15 @@ jobs:
           )
           git diff -- "$STAGING_DIR"
 
-      # Exercise 4.9, tags only: production. The checkout is the tagged
-      # commit, so the template and the base project/ are exactly those of
-      # the tag. The rendered manifests do not refer to anything in git, so a
-      # later change of main cannot reach production without a new tag.
+      # Exercise 4.9, tags only: production. Exercise 4.10: the template and
+      # the base project/ are those of main of the configuration repository
+      # at this moment. The rendered manifests do not refer to anything in
+      # git, so a later change there cannot reach production without a tag.
       - name: Render the production snapshot
         if: env.ENVIRONMENT == 'production'
         run: |
           if [[ ! -f "$PRODUCTION_TEMPLATE/kustomization.yaml" ]]; then
-            echo "::error::the tag $GITHUB_REF_NAME has no $PRODUCTION_TEMPLATE (it is older than exercise 4.9)"
+            echo "::error::$CONFIG_REPO has no $PRODUCTION_TEMPLATE"
             exit 1
           fi
           (
@@ -346,32 +400,29 @@ jobs:
           {
             echo "# Exercise 4.9: the production environment (namespace project), deployed"
             echo "# by Argo CD (project/argocd/production.yaml). Do not edit: this file is"
-            echo "# written only by .github/workflows/project.yaml for a Git tag, rendered"
-            echo "# from gitops/production-template of the tagged commit."
+            echo "# written only by .github/workflows/project.yaml of $GITHUB_REPOSITORY"
+            echo "# for a Git tag there, rendered from gitops/production-template."
             echo "# Git tag: $GITHUB_REF_NAME"
             echo "# Commit: $GITHUB_SHA"
             cat "$RUNNER_TEMP/rendered.yaml"
           } > "$RUNNER_TEMP/manifests.yaml"
           echo "Production snapshot of $GITHUB_REF_NAME: $OBJECTS objects, images $TAG"
 
-      # Exercises 4.8 and 4.9: commits the change above to main as
-      # github-actions[bot]; Argo CD deploys it within a few minutes.
-      - name: Commit the GitOps change to main
-        if: env.ENVIRONMENT != 'branch'
+      # Exercises 4.8 to 4.10: commits the change above to main of the
+      # configuration repository as github-actions[bot] (pushed with the deploy
+      # key); Argo CD deploys it within a few minutes.
+      - name: Commit the GitOps change to the configuration repository
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [[ "$ENVIRONMENT" == production ]]; then
-            # From the tagged commit to the newest main
-            git fetch origin main
-            git checkout -B main origin/main
             mkdir -p "$(dirname "$PRODUCTION_SNAPSHOT")"
             cp "$RUNNER_TEMP/manifests.yaml" "$PRODUCTION_SNAPSHOT"
             git add "$PRODUCTION_SNAPSHOT"
-            MESSAGE="Deploy $GITHUB_REF_NAME to production (${GITHUB_SHA::7})"
+            MESSAGE="Deploy $GITHUB_REF_NAME to production ($GITHUB_REPOSITORY@${GITHUB_SHA::7})"
           else
             git add "$STAGING_DIR/kustomization.yaml"
-            MESSAGE="Update staging images to ${GITHUB_SHA::7}"
+            MESSAGE="Update staging images to $GITHUB_REPOSITORY@${GITHUB_SHA::7}"
           fi
           git diff --cached --stat
           if git diff --cached --quiet; then
@@ -382,12 +433,12 @@ jobs:
           # main may have moved on while the images were built: rebase onto it
           for attempt in 1 2 3; do
             if git pull --rebase origin main && git push origin HEAD:main; then
-              echo "$ENVIRONMENT: images $TAG committed to main, Argo CD deploys them within a few minutes" \
+              echo "$ENVIRONMENT: images $TAG committed to $CONFIG_REPO, Argo CD deploys them within a few minutes" \
                 | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "Push failed (attempt $attempt), trying again"
             sleep 5
           done
-          echo "::error::could not push the GitOps commit to main"
+          echo "::error::could not push the GitOps commit to $CONFIG_REPO"
           exit 1
