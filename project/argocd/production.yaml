@@ -1,0 +1,51 @@
+# Exercise 4.9: the Argo CD Application of production, the namespace project
+# in GKE (the same namespace, PostgreSQL and disks as in exercise 4.8; it
+# replaces the Application project-main). Applied once, by hand:
+#
+#   kubectl --context "$GKE_CTX" apply -f project/argocd/production.yaml
+#
+# It deploys gitops/production/manifests.yaml from main: fully rendered
+# manifests, written only by the workflow for a Git tag (rendered from the
+# tagged commit). The file refers to nothing else in git, so a commit to main
+# never changes production; only the next tag does.
+#
+# Safety for the data:
+#   - prune: false. A manifest removed from the snapshot is never deleted from
+#     the cluster, only shown as OutOfSync. The PVC the-project-claim and the
+#     StatefulSet todo-postgres also have Prune=false,Delete=false.
+#   - No resources-finalizer: deleting this Application stops GitOps but
+#     leaves everything running.
+#   - The Secrets todo-postgres-secret and broadcaster-secret are not in git,
+#     so Argo CD does not manage them and never changes or deletes them.
+#   - The AppProject default allows only this repository and only the
+#     namespace project (../cluster-setup/argocd/appproject-default.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: todo-production
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/inga-divra/devops-with-kubernetes.git
+    targetRevision: main
+    path: gitops/production
+    # Plain manifests, no Kustomize: only this one file
+    directory:
+      include: manifests.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: project
+  syncPolicy:
+    automated:
+      prune: false
+      # Undoes changes made by hand with kubectl in the namespace project
+      selfHeal: true
+    # A failed sync (for example a pod that does not fit on the nodes yet) is
+    # tried again a few times
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

@@ -15,7 +15,8 @@
 # places them where there is room, and limits, so they cannot take a node.
 # --server-side: some Argo CD CRDs are too large for a client-side apply.
 # appproject-default.yaml: Argo CD Core does not create the project default
-# by itself (see that file).
+# by itself (see that file). Exercise 4.9: default is production only;
+# appproject-staging.yaml is staging only.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -25,6 +26,8 @@ resources:
   - namespace.yaml
   - https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/core-install.yaml
   - appproject-default.yaml
+  # Exercise 4.9
+  - appproject-staging.yaml
 
 patches:
   # Compares git with the cluster and syncs. One Application only.

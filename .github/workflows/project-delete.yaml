@@ -65,7 +65,8 @@ jobs:
             exit 0
           fi
           case "$NAMESPACE" in
-            main | project | default | kube-* | gke-* | gmp-*)
+            # Exercise 4.9: staging and production are never branch environments
+            main | project | staging | production | argocd | nats | default | kube-* | gke-* | gmp-*)
               echo "::warning::the namespace '$NAMESPACE' is protected and is never deleted"
               exit 0
               ;;

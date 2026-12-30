@@ -30,6 +30,14 @@ const NATS_QUEUE = requireEnv('NATS_QUEUE')
 // From a Secret, never from git: the URL of a Discord or Slack webhook or of
 // webhook.site contains a token. It is never logged, only its host.
 const BROADCASTER_URL = process.env.BROADCASTER_URL || ''
+// Exercise 4.9: "send" (the default, production) sends to BROADCASTER_URL.
+// "log" (staging) only writes every message to the log and never sends
+// anything, even if a BROADCASTER_URL is set.
+const BROADCASTER_MODE = process.env.BROADCASTER_MODE || 'send'
+if (!['send', 'log'].includes(BROADCASTER_MODE)) {
+  console.error('BROADCASTER_MODE must be "send" or "log"')
+  process.exit(1)
+}
 
 // One HTTP request may take this long; then it is aborted and not repeated
 const SEND_TIMEOUT_MS = 5000
@@ -51,7 +59,7 @@ const log = (event, fields = {}) => {
 // error (without printing the URL); no URL at all only means that nothing is
 // sent, so a namespace without the Secret still works.
 let target = null
-if (BROADCASTER_URL) {
+if (BROADCASTER_MODE === 'send' && BROADCASTER_URL) {
   try {
     target = new URL(BROADCASTER_URL)
   } catch {
@@ -98,6 +106,11 @@ const send = async (data) => {
     return
   }
   const fields = { event_id: notification.eventId, type: notification.type, todo_id: notification.todoId }
+  // Exercise 4.9: staging logs the whole message instead of sending it
+  if (BROADCASTER_MODE === 'log') {
+    log('NOTIFICATION_LOGGED', { outcome: 'ok', ...fields, message: notification.payload.message })
+    return
+  }
   if (!target) {
     log('NOTIFICATION_SKIPPED', { outcome: 'ok', reason: 'BROADCASTER_URL is not set', ...fields })
     return
@@ -179,6 +192,7 @@ const start = async () => {
     outcome: 'ok',
     subject: NATS_SUBJECT,
     queue: NATS_QUEUE,
+    mode: BROADCASTER_MODE,
     target: target ? target.host : 'not set',
   })
   // One message at a time; NATS keeps the next ones for this replica

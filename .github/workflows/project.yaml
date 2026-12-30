@@ -16,21 +16,32 @@
 # Setup: project/README.md, sections "Automatic deployment (exercise 3.6)" and
 # "Separate environment for each branch (exercise 3.7)".
 #
-# Exercise 4.8, GitOps for main: for main, step 3 is replaced. The workflow
-# does not touch the cluster at all (it does not even get GKE credentials);
-# it writes the new image tags to gitops/project-main/kustomization.yaml and
-# commits that to main as github-actions[bot]. Argo CD in the cluster deploys
-# it. So only Argo CD changes the namespace project, and only this workflow
-# changes the branch namespaces.
+# Exercises 4.8 and 4.9, GitOps: for main and for Git tags, step 3 is
+# replaced. The workflow does not touch the cluster at all (it does not even
+# get GKE credentials); it commits a change under gitops/ to main as
+# github-actions[bot], and Argo CD in the cluster deploys it:
+#   push to main  -> environment staging: the new image tags are written to
+#                    gitops/staging/kustomization.yaml (namespace staging)
+#   push of a tag -> environment production: gitops/production-template is
+#                    rendered from the tagged commit with the new images, and
+#                    the result is written to gitops/production/manifests.yaml
+#                    (namespace project). Production changes only for a tag.
+# So only Argo CD changes the namespaces staging and project, and only this
+# workflow changes the branch namespaces.
 # No endless loop: the commit is pushed with GITHUB_TOKEN (GitHub starts no
-# workflow for it), gitops/ is not in the paths below, and the message ends
-# with [skip ci]. See project/README.md, "GitOps with Argo CD (exercise 4.8)".
+# workflow for it) and gitops/ is not in the paths below. (Exercise 4.9: the
+# message has no [skip ci] any more, so that a Git tag on such a commit still
+# starts the production run.) See project/README.md, exercises 4.8 and 4.9.
 name: Deploy the project to GKE
 
 on:
   push:
     branches:
       - '**'
+    # Exercise 4.9: every Git tag deploys to production. GitHub does not
+    # check the paths below for tags, only for branches.
+    tags:
+      - '*'
     paths:
       - 'the_project/**'
       - 'todo_backend/**'
@@ -48,7 +59,7 @@ on:
   workflow_dispatch:
 
 # id-token: write lets the job get a GitHub OIDC token for Google Cloud.
-# contents: write lets it push the commit of the new image tags (main only).
+# contents: write lets it push the GitOps commit to main (main and tags only).
 permissions:
   contents: write
   id-token: write
@@ -64,14 +75,18 @@ env:
   GKE_ZONE: europe-north1-b
   REGISTRY: europe-north1-docker.pkg.dev
   REPOSITORY: dwk-project
-  # main -> project, any other branch -> its own name
-  NAMESPACE: ${{ github.ref_name == 'main' && 'project' || github.ref_name }}
-  # For example main-<sha> or my-branch-<sha>: every image tag is used once
+  # Exercise 4.9: Git tag -> production, main -> staging, other branch -> branch
+  ENVIRONMENT: ${{ github.ref_type == 'tag' && 'production' || github.ref_name == 'main' && 'staging' || 'branch' }}
+  # production -> project, staging -> staging, any other branch -> its own name
+  NAMESPACE: ${{ github.ref_type == 'tag' && 'project' || github.ref_name == 'main' && 'staging' || github.ref_name }}
+  # For example main-<sha>, 4.9-<sha> or my-branch-<sha>: every image tag is used once
   TAG: ${{ github.ref_name }}-${{ github.sha }}
-  # Exercise 4.2: "true" in every branch environment, never in main
-  BREAK_ENABLED: ${{ github.ref_name != 'main' && 'true' || 'false' }}
-  # Exercise 4.8: the overlay of main that Argo CD deploys
-  GITOPS_DIR: gitops/project-main
+  # Exercise 4.2: "true" in every branch environment, never in staging or production
+  BREAK_ENABLED: ${{ github.ref_type == 'branch' && github.ref_name != 'main' && 'true' || 'false' }}
+  # Exercise 4.9: what Argo CD deploys
+  STAGING_DIR: gitops/staging
+  PRODUCTION_TEMPLATE: gitops/production-template
+  PRODUCTION_SNAPSHOT: gitops/production/manifests.yaml
 
 defaults:
   run:
@@ -81,8 +96,6 @@ defaults:
 jobs:
   build-publish-deploy:
     name: Build, publish and deploy
-    # Branches only (a run started by hand for a tag is skipped)
-    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
     # The secrets GKE_PROJECT, SERVICE_ACCOUNT and WORKLOAD_IDENTITY_PROVIDER
     # are environment secrets of this GitHub environment
@@ -90,20 +103,34 @@ jobs:
 
     steps:
       # The exercise may assume valid names, but a clear error is better than
-      # a half-made environment. A branch called project would overwrite main.
+      # a half-made environment. A branch called project or staging would
+      # overwrite production or staging.
       - name: Check the namespace name
         run: |
-          echo "Branch $GITHUB_REF_NAME -> namespace $NAMESPACE, image tag $TAG"
+          echo "$GITHUB_REF_TYPE $GITHUB_REF_NAME -> environment $ENVIRONMENT, namespace $NAMESPACE, image tag $TAG"
+          if [[ "$ENVIRONMENT" == production ]]; then
+            # The Git tag becomes part of the image tag
+            if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "::error::the Git tag '$GITHUB_REF_NAME' cannot be used in an image tag"
+              exit 1
+            fi
+            exit 0
+          fi
           if [[ ! "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ || ${#NAMESPACE} -gt 63 ]]; then
             echo "::error::'$NAMESPACE' is not a valid namespace name"
             exit 1
           fi
-          if [[ "$GITHUB_REF_NAME" != main && "$NAMESPACE" == project ]]; then
-            echo "::error::the namespace project belongs to the branch main"
-            exit 1
+          if [[ "$ENVIRONMENT" == branch ]]; then
+            case "$NAMESPACE" in
+              project | staging | production | argocd | nats | default | kube-* | gke-* | gmp-*)
+                echo "::error::the namespace $NAMESPACE is not for a branch environment"
+                exit 1
+                ;;
+            esac
           fi
 
-      # Full history, so the rebase before the push of main always works
+      # Full history, so the rebase before the push of main always works.
+      # For a tag this is the tagged commit.
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -121,10 +148,10 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud --quiet auth configure-docker "$REGISTRY"
 
-      # Exercise 4.8: branches only. A run for main has no access to the
-      # cluster, so it can never change what Argo CD manages.
+      # Exercises 4.8 and 4.9: branches only. A run for main or a tag has no
+      # access to the cluster, so it can never change what Argo CD manages.
       - name: Get GKE credentials
-        if: github.ref_name != 'main'
+        if: env.ENVIRONMENT == 'branch'
         uses: google-github-actions/get-gke-credentials@v2
         with:
           cluster_name: ${{ env.GKE_CLUSTER }}
@@ -156,12 +183,12 @@ jobs:
           docker push "$CRONJOB_IMAGE"
           docker push "$BROADCASTER_IMAGE"
 
-      # Only for branches other than main; the namespace project, its Secret
-      # and its RoleBinding were made by hand and are not touched.
+      # Only for branches other than main; the namespaces project and staging,
+      # their Secrets and RoleBindings were made by hand and are not touched.
       # Each part is created only if it is missing, so later pushes to the
       # same branch keep the namespace, the password and the data.
       - name: Prepare the namespace of the branch
-        if: github.ref_name != 'main'
+        if: env.ENVIRONMENT == 'branch'
         env:
           DEPLOYER: ${{ secrets.SERVICE_ACCOUNT }}
         run: |
@@ -205,9 +232,9 @@ jobs:
         uses: imranismail/setup-kustomize@v2
 
       # Changes kustomization.yaml only in the runner, nothing is committed.
-      # Exercise 4.8: branches only; main is deployed by Argo CD.
+      # Exercises 4.8 and 4.9: branches only; Argo CD deploys the rest.
       - name: Deploy
-        if: github.ref_name != 'main'
+        if: env.ENVIRONMENT == 'branch'
         working-directory: project
         run: |
           kustomize edit set namespace "$NAMESPACE"
@@ -237,7 +264,7 @@ jobs:
           kustomize build . | kubectl apply -f -
 
       - name: Wait for the rollout
-        if: github.ref_name != 'main'
+        if: env.ENVIRONMENT == 'branch'
         run: |
           # Exercise 3.11: also PostgreSQL, so a pod that cannot be scheduled
           # with its resource requests (Pending) fails the run
@@ -255,7 +282,7 @@ jobs:
 
       # A new LoadBalancer gets its IP address in about a minute
       - name: Show the address
-        if: github.ref_name != 'main'
+        if: env.ENVIRONMENT == 'branch'
         run: |
           IP=""
           for _ in $(seq 1 36); do
@@ -267,14 +294,13 @@ jobs:
           echo "Branch $GITHUB_REF_NAME, namespace $NAMESPACE: http://${IP:-pending}/ (break button: $BREAK_ENABLED)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Exercise 4.8, main only: GitOps. Writes the tags of the images built
-      # above into the overlay of main and commits it; Argo CD deploys it.
-      # Only the four newTag lines change.
-      - name: Update the GitOps manifests of main
-        if: github.ref_name == 'main'
+      # Exercise 4.9, main only: staging. Writes the tags of the images built
+      # above into the overlay of staging. Only the four newTag lines change.
+      - name: Update the staging overlay
+        if: env.ENVIRONMENT == 'staging'
         run: |
           (
-            cd "$GITOPS_DIR"
+            cd "$STAGING_DIR"
             kustomize edit set image \
               "ingadivra/the-project=$FRONTEND_IMAGE" \
               "ingadivra/todo-backend=$BACKEND_IMAGE" \
@@ -282,24 +308,86 @@ jobs:
               "ingadivra/broadcaster=$BROADCASTER_IMAGE"
             kustomize build . > /dev/null
           )
-          git diff -- "$GITOPS_DIR"
+          git diff -- "$STAGING_DIR"
+
+      # Exercise 4.9, tags only: production. The checkout is the tagged
+      # commit, so the template and the base project/ are exactly those of
+      # the tag. The rendered manifests do not refer to anything in git, so a
+      # later change of main cannot reach production without a new tag.
+      - name: Render the production snapshot
+        if: env.ENVIRONMENT == 'production'
+        run: |
+          if [[ ! -f "$PRODUCTION_TEMPLATE/kustomization.yaml" ]]; then
+            echo "::error::the tag $GITHUB_REF_NAME has no $PRODUCTION_TEMPLATE (it is older than exercise 4.9)"
+            exit 1
+          fi
+          (
+            cd "$PRODUCTION_TEMPLATE"
+            kustomize edit set image \
+              "ingadivra/the-project=$FRONTEND_IMAGE" \
+              "ingadivra/todo-backend=$BACKEND_IMAGE" \
+              "ingadivra/todo-cronjob=$CRONJOB_IMAGE" \
+              "ingadivra/broadcaster=$BROADCASTER_IMAGE"
+            kustomize build .
+          ) > "$RUNNER_TEMP/rendered.yaml"
+          git checkout -- "$PRODUCTION_TEMPLATE"
+          # Production gets only objects of the namespace project, and never a
+          # Secret (Secrets are made by hand, outside Argo CD)
+          OBJECTS=$(grep -c '^kind: ' "$RUNNER_TEMP/rendered.yaml")
+          IN_PROJECT=$(grep -cx '  namespace: project' "$RUNNER_TEMP/rendered.yaml")
+          if [[ "$OBJECTS" -eq 0 || "$OBJECTS" -ne "$IN_PROJECT" ]]; then
+            echo "::error::$OBJECTS objects, but $IN_PROJECT of them in the namespace project"
+            exit 1
+          fi
+          if grep -qx 'kind: Secret' "$RUNNER_TEMP/rendered.yaml"; then
+            echo "::error::the production snapshot must not contain a Secret"
+            exit 1
+          fi
+          {
+            echo "# Exercise 4.9: the production environment (namespace project), deployed"
+            echo "# by Argo CD (project/argocd/production.yaml). Do not edit: this file is"
+            echo "# written only by .github/workflows/project.yaml for a Git tag, rendered"
+            echo "# from gitops/production-template of the tagged commit."
+            echo "# Git tag: $GITHUB_REF_NAME"
+            echo "# Commit: $GITHUB_SHA"
+            cat "$RUNNER_TEMP/rendered.yaml"
+          } > "$RUNNER_TEMP/manifests.yaml"
+          echo "Production snapshot of $GITHUB_REF_NAME: $OBJECTS objects, images $TAG"
+
+      # Exercises 4.8 and 4.9: commits the change above to main as
+      # github-actions[bot]; Argo CD deploys it within a few minutes.
+      - name: Commit the GitOps change to main
+        if: env.ENVIRONMENT != 'branch'
+        run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$GITOPS_DIR/kustomization.yaml"
+          if [[ "$ENVIRONMENT" == production ]]; then
+            # From the tagged commit to the newest main
+            git fetch origin main
+            git checkout -B main origin/main
+            mkdir -p "$(dirname "$PRODUCTION_SNAPSHOT")"
+            cp "$RUNNER_TEMP/manifests.yaml" "$PRODUCTION_SNAPSHOT"
+            git add "$PRODUCTION_SNAPSHOT"
+            MESSAGE="Deploy $GITHUB_REF_NAME to production (${GITHUB_SHA::7})"
+          else
+            git add "$STAGING_DIR/kustomization.yaml"
+            MESSAGE="Update staging images to ${GITHUB_SHA::7}"
+          fi
+          git diff --cached --stat
           if git diff --cached --quiet; then
-            echo "The tags are already $TAG, nothing to commit"
+            echo "$ENVIRONMENT already has the images $TAG, nothing to commit"
             exit 0
           fi
-          git commit -m "Update project images to ${GITHUB_SHA::7} [skip ci]"
+          git commit -m "$MESSAGE"
           # main may have moved on while the images were built: rebase onto it
           for attempt in 1 2 3; do
             if git pull --rebase origin main && git push origin HEAD:main; then
-              echo "main: images $TAG committed to $GITOPS_DIR, Argo CD deploys them within a few minutes" \
+              echo "$ENVIRONMENT: images $TAG committed to main, Argo CD deploys them within a few minutes" \
                 | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "Push failed (attempt $attempt), trying again"
             sleep 5
           done
-          echo "::error::could not push the new image tags to main"
+          echo "::error::could not push the GitOps commit to main"
           exit 1
