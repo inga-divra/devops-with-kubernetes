@@ -67,13 +67,13 @@ patches:
 images:
 - name: ingadivra/broadcaster
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/broadcaster
-  newTag: main-ff9cd4caa536bc47ef8269de2cece156d66084f9
+  newTag: main-55b5317fee51376a8d5221247b5f1fb923b63a63
 - name: ingadivra/the-project
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/the-project
-  newTag: main-ff9cd4caa536bc47ef8269de2cece156d66084f9
+  newTag: main-55b5317fee51376a8d5221247b5f1fb923b63a63
 - name: ingadivra/todo-backend
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-backend
-  newTag: main-ff9cd4caa536bc47ef8269de2cece156d66084f9
+  newTag: main-55b5317fee51376a8d5221247b5f1fb923b63a63
 - name: ingadivra/todo-cronjob
   newName: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-cronjob
-  newTag: main-ff9cd4caa536bc47ef8269de2cece156d66084f9
+  newTag: main-55b5317fee51376a8d5221247b5f1fb923b63a63
