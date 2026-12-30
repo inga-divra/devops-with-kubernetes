@@ -1,0 +1,487 @@
+# Exercise 4.9: the production environment (namespace project), deployed
+# by Argo CD (project/argocd/production.yaml). Do not edit: this file is
+# written only by .github/workflows/project.yaml for a Git tag, rendered
+# from gitops/production-template of the tagged commit.
+# Git tag: none yet. The initial snapshot (exercise 4.9) is the state that
+# exercise 4.8 deployed: main at 844db33, images main-ff7a712. The first
+# Git tag replaces it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: todo-backup
+  namespace: project
+---
+apiVersion: v1
+data:
+  BREAK_COOLDOWN_SECONDS: "300"
+  BREAK_ENABLED: "false"
+  IMAGE_CACHE_MINUTES: "10"
+  IMAGE_URL: https://picsum.photos/1200
+  TODO_BACKEND_URL: http://todo-backend-svc:2347/todos
+kind: ConfigMap
+metadata:
+  name: the-project-config
+  namespace: project
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: the-project-svc
+  namespace: project
+spec:
+  ports:
+  - port: 80
+    protocol: TCP
+    targetPort: 3000
+  selector:
+    app: the-project
+  type: LoadBalancer
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: todo-backend-svc
+  namespace: project
+spec:
+  ports:
+  - port: 2347
+    protocol: TCP
+    targetPort: 3000
+  selector:
+    app: todo-backend
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: todo-postgres-svc
+  namespace: project
+spec:
+  clusterIP: None
+  ports:
+  - name: postgres
+    port: 5432
+  selector:
+    app: todo-postgres
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  name: the-project-claim
+  namespace: project
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broadcaster
+  namespace: project
+spec:
+  replicas: 6
+  selector:
+    matchLabels:
+      app: broadcaster
+  template:
+    metadata:
+      labels:
+        app: broadcaster
+    spec:
+      containers:
+      - env:
+        - name: PORT
+          value: "3000"
+        - name: NATS_URL
+          value: nats://nats.nats.svc.cluster.local:4222
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: NATS_SUBJECT
+          value: todos.$(POD_NAMESPACE)
+        - name: NATS_QUEUE
+          value: broadcaster
+        - name: BROADCASTER_URL
+          valueFrom:
+            secretKeyRef:
+              key: BROADCASTER_URL
+              name: broadcaster-secret
+              optional: true
+        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/broadcaster:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: 3000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 2
+        name: broadcaster
+        readinessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /readyz
+            port: 3000
+          initialDelaySeconds: 2
+          periodSeconds: 5
+          timeoutSeconds: 2
+        resources:
+          limits:
+            cpu: 100m
+            memory: 96Mi
+          requests:
+            cpu: 5m
+            memory: 16Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: the-project
+  namespace: project
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: the-project
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: the-project
+    spec:
+      containers:
+      - env:
+        - name: PORT
+          value: "3000"
+        - name: IMAGE_PATH
+          value: /usr/src/app/files/image.jpg
+        envFrom:
+        - configMapRef:
+            name: the-project-config
+        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/the-project:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+        livenessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /healthz
+            port: 3000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 2
+        name: the-project
+        readinessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /readyz
+            port: 3000
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          timeoutSeconds: 3
+        resources:
+          limits:
+            cpu: 250m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        volumeMounts:
+        - mountPath: /usr/src/app/files
+          name: project-data
+      volumes:
+      - name: project-data
+        persistentVolumeClaim:
+          claimName: the-project-claim
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: todo-backend
+  namespace: project
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: todo-backend
+  template:
+    metadata:
+      labels:
+        app: todo-backend
+    spec:
+      containers:
+      - env:
+        - name: PORT
+          value: "3000"
+        - name: PGHOST
+          value: todo-postgres-svc
+        - name: PGPORT
+          value: "5432"
+        - name: PGDATABASE
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_DB
+              name: todo-postgres-secret
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_USER
+              name: todo-postgres-secret
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_PASSWORD
+              name: todo-postgres-secret
+        - name: NATS_URL
+          value: nats://nats.nats.svc.cluster.local:4222
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: NATS_SUBJECT
+          value: todos.$(POD_NAMESPACE)
+        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-backend:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: 3000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 2
+        name: todo-backend
+        readinessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /readyz
+            port: 3000
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          timeoutSeconds: 3
+        resources:
+          limits:
+            cpu: 250m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  name: todo-postgres
+  namespace: project
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: todo-postgres
+  serviceName: todo-postgres-svc
+  template:
+    metadata:
+      labels:
+        app: todo-postgres
+    spec:
+      containers:
+      - env:
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        envFrom:
+        - secretRef:
+            name: todo-postgres-secret
+        image: postgres:17
+        name: postgres
+        ports:
+        - containerPort: 5432
+          name: postgres
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+          requests:
+            cpu: 25m
+            memory: 64Mi
+        volumeMounts:
+        - mountPath: /var/lib/postgresql/data
+          name: todo-postgres-data
+  volumeClaimTemplates:
+  - metadata:
+      name: todo-postgres-data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: todo-backup
+  namespace: project
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 900
+      backoffLimit: 2
+      template:
+        spec:
+          containers:
+          - args:
+            - |
+              set -eu
+              FILE=/backup/todos.dump
+              test -s "$FILE"
+              MD=http://metadata.google.internal/computeMetadata/v1
+
+              PROJECT_ID=$(curl -sSf -H 'Metadata-Flavor: Google' "$MD/project/project-id")
+              BUCKET=${BACKUP_BUCKET:-$PROJECT_ID-todo-backups}
+              OBJECT="$NAMESPACE/todos-$(date -u +%Y%m%dT%H%M%SZ).dump"
+
+              # Short-lived access token of this pod's Kubernetes
+              # ServiceAccount. It is kept in a variable and never printed.
+              TOKEN=$(curl -sSf -H 'Metadata-Flavor: Google' "$MD/instance/service-accounts/default/token" \
+                | sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p')
+              test -n "$TOKEN"
+
+              # ifGenerationMatch=0: create only, never overwrite an object.
+              # Needs only storage.objects.create (roles/storage.objectCreator).
+              STATUS=$(curl -sS -o /tmp/response.json -w '%{http_code}' -X POST \
+                -H "Authorization: Bearer $TOKEN" \
+                -H 'Content-Type: application/octet-stream' \
+                -T "$FILE" \
+                "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(printf '%s' "$OBJECT" | sed 's|/|%2F|g')")
+              if [ "$STATUS" != 200 ]; then
+                echo "Upload to gs://$BUCKET/$OBJECT failed with HTTP $STATUS:"
+                cat /tmp/response.json
+                exit 1
+              fi
+              echo "Uploaded gs://$BUCKET/$OBJECT ($(wc -c < "$FILE") bytes)"
+            command:
+            - /bin/sh
+            - -c
+            env:
+            - name: BACKUP_BUCKET
+              value: ""
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            image: curlimages/curl:8.24.0
+            name: upload
+            resources:
+              limits:
+                cpu: 200m
+                memory: 64Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
+            volumeMounts:
+            - mountPath: /backup
+              name: backup
+              readOnly: true
+          initContainers:
+          - args:
+            - |
+              set -eu
+              OUT=/backup/todos.dump
+              # Custom format: compressed, restored with pg_restore
+              pg_dump --format=custom --no-owner --no-privileges --file="$OUT.partial"
+              mv "$OUT.partial" "$OUT"
+              # Fails if the file is not a readable dump
+              pg_restore --list "$OUT" > /dev/null
+              echo "pg_dump OK: $(wc -c < "$OUT") bytes"
+            command:
+            - /bin/sh
+            - -c
+            env:
+            - name: PGHOST
+              value: todo-postgres-svc
+            - name: PGPORT
+              value: "5432"
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef:
+                  key: POSTGRES_DB
+                  name: todo-postgres-secret
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  key: POSTGRES_USER
+                  name: todo-postgres-secret
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: POSTGRES_PASSWORD
+                  name: todo-postgres-secret
+            image: postgres:17
+            name: pg-dump
+            resources:
+              limits:
+                cpu: 500m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 32Mi
+            volumeMounts:
+            - mountPath: /backup
+              name: backup
+          restartPolicy: Never
+          serviceAccountName: todo-backup
+          volumes:
+          - emptyDir:
+              sizeLimit: 1Gi
+            name: backup
+  schedule: 0 2 * * *
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  timeZone: Etc/UTC
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: todo-cronjob
+  namespace: project
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 300
+      backoffLimit: 2
+      template:
+        spec:
+          containers:
+          - env:
+            - name: RANDOM_ARTICLE_URL
+              value: https://en.wikipedia.org/wiki/Special:Random
+            - name: TODO_BACKEND_URL
+              value: http://todo-backend-svc:2347/todos
+            image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-cronjob:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+            name: todo-cronjob
+            resources:
+              limits:
+                cpu: 200m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 32Mi
+          restartPolicy: Never
+  schedule: 0 * * * *
+  successfulJobsHistoryLimit: 3

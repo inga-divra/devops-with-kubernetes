@@ -1,20 +1,23 @@
-# Exercise 4.8: the AppProject default, which the Application project-main
-# uses. The full Argo CD install creates it on start (argocd-server), but Argo
-# CD Core has no argocd-server, so without this file the Application stays
-# Unknown with "Application referencing project default which does not exist".
+# Exercise 4.8: the AppProject default. Exercise 4.9: the project of
+# production only (Application todo-production, namespace project); staging
+# has its own AppProject (appproject-staging.yaml), so neither environment can
+# ever deploy into the other one. The full Argo CD install creates the
+# project default on start (argocd-server), but Argo CD Core has no
+# argocd-server, so without this file the Application stays Unknown with
+# "Application referencing project default which does not exist".
 #
 # Stricter than the default Argo CD creates (every repository, cluster and
 # namespace): only this repository, only the namespace project in this
 # cluster, and no cluster-scoped resources (no Namespace, ClusterRole, CRD,
 # PersistentVolume ...). The project has none; everything in
-# gitops/project-main is namespaced.
+# gitops/production is namespaced.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: default
   namespace: argocd
 spec:
-  description: Exercise 4.8, the only project of Argo CD Core in GKE
+  description: Production (namespace project), exercises 4.8 and 4.9
   sourceRepos:
     - https://github.com/inga-divra/devops-with-kubernetes.git
   destinations:

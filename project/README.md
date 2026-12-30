@@ -1393,6 +1393,8 @@ In GitHub Desktop: **History → the commit of exercise 4.6 → Revert changes i
 
 ## GitOps with Argo CD (exercise 4.8)
 
+> Exercise 4.9 replaced `gitops/project-main` and the Application `project-main` with production and staging, see [Production and staging (exercise 4.9)](#production-and-staging-exercise-49). This section describes the state of exercise 4.8; its files are in the tag [4.8](https://github.com/inga-divra/devops-with-kubernetes/tree/4.8).
+
 From exercise 4.8 the branch `main` is deployed with GitOps: a commit to the repository updates the project in GKE, and only Argo CD changes the namespace `project`.
 
 ```text
@@ -1412,8 +1414,8 @@ Files:
 
 | File | Purpose |
 | --- | --- |
-| [../gitops/project-main/kustomization.yaml](../gitops/project-main/kustomization.yaml) | The overlay Argo CD deploys: the base `project/` plus the Artifact Registry images of `main`. The only file the workflow commits (four `newTag` lines). Outside `project/`, because kustomize does not allow a base to contain its own overlay |
-| [argocd/application.yaml](argocd/application.yaml) | The Application `project-main`: `gitops/project-main` on `main` → namespace `project`, `selfHeal: true`, **`prune: false`**, retries, no finalizer |
+| [gitops/project-main/kustomization.yaml](https://github.com/inga-divra/devops-with-kubernetes/blob/4.8/gitops/project-main/kustomization.yaml) | The overlay Argo CD deploys: the base `project/` plus the Artifact Registry images of `main`. The only file the workflow commits (four `newTag` lines). Outside `project/`, because kustomize does not allow a base to contain its own overlay |
+| [argocd/application.yaml](https://github.com/inga-divra/devops-with-kubernetes/blob/4.8/project/argocd/application.yaml) | The Application `project-main`: `gitops/project-main` on `main` → namespace `project`, `selfHeal: true`, **`prune: false`**, retries, no finalizer |
 | [cluster-setup/argocd](cluster-setup/argocd) | Argo CD Core v3.6.7 with resource requests and limits, and the AppProject `default` ([appproject-default.yaml](cluster-setup/argocd/appproject-default.yaml)) |
 | [../.github/workflows/project.yaml](../.github/workflows/project.yaml) | For `main`: build, push, commit the tags. For branches: unchanged |
 
@@ -1513,3 +1515,143 @@ In the run on GitHub, the steps Deploy, Wait for the rollout and Get GKE credent
 - **Back to push deployment:** `kubectl --context "$GKE_CTX" delete application project-main -n argocd` (everything keeps running, no finalizer), then revert the commit of exercise 4.8; the workflow deploys `main` itself again.
 - **Remove Argo CD:** `kubectl --context "$GKE_CTX" delete -k project/cluster-setup/argocd` (deletes the namespace `argocd` with it; the namespace `project` is not touched).
 - The PersistentVolumes stay `Retain`, and the backups are in Cloud Storage.
+
+## Production and staging (exercise 4.9)
+
+The project has two environments in GKE, each in its own namespace, both deployed by Argo CD Core from `main`:
+
+| | Production | Staging |
+| --- | --- | --- |
+| Namespace | `project` (the same as in exercises 3.5–4.8: its PostgreSQL, data, disks and public IP stay) | `staging` (new, test data only) |
+| Updated by | **a Git tag** (any tag, for example a release `4.9`) | **every commit to `main`** that changes the project |
+| What Argo CD deploys | [../gitops/production/manifests.yaml](../gitops/production/manifests.yaml): fully rendered manifests of the tagged commit | [../gitops/staging](../gitops/staging): the base `project/` of `main` plus staging patches |
+| Application, AppProject | `todo-production`, `default` (only the namespace `project`) | `todo-staging`, `staging` (only the namespace `staging`) |
+| Broadcaster | 6 replicas, sends to `BROADCASTER_URL` from the Secret `broadcaster-secret` (if it exists) | 1 replica, `BROADCASTER_MODE=log`: logs every message and **sends nothing**; `BROADCASTER_URL` is removed |
+| Database backup | `todo-backup`, daily to Cloud Storage | **none** (CronJob and its ServiceAccount removed) |
+| Frontend Service | `LoadBalancer`, public | `ClusterIP`, only through `kubectl port-forward` |
+| Break button | off | off |
+| Secrets | made by hand, outside Argo CD | made by hand, outside Argo CD (`todo-postgres-secret` only) |
+
+Branch environments (exercises 3.7, 3.8) are unchanged: a push to another branch is still deployed by the workflow itself to a namespace with the branch name. The names `staging`, `production`, `project`, `argocd` and `nats` are refused as branch environments, and [project-delete.yaml](../.github/workflows/project-delete.yaml) never deletes them.
+
+### How main and tags are told apart
+
+[../.github/workflows/project.yaml](../.github/workflows/project.yaml) runs for pushes to branches (with the `paths` filter) and for **pushes of Git tags** (GitHub does not check `paths` for tags). From `github.ref_type` and `github.ref_name` it sets `ENVIRONMENT`:
+
+| Push | ENVIRONMENT | What the run does |
+| --- | --- | --- |
+| a commit to `main` | `staging` | builds the 4 images `main-<SHA>`, writes their tags to `gitops/staging/kustomization.yaml` (only the four `newTag` lines change) and commits it to `main` |
+| a Git tag `X` | `production` | checks out **the tagged commit**, builds the 4 images `X-<SHA>`, renders `gitops/production-template` with them (`kustomize build`, the base `project/` exactly as in the tag), switches to the newest `main` and commits the result as `gitops/production/manifests.yaml` |
+| another branch | `branch` | deploys to the namespace of the branch, as in exercise 3.7 |
+
+Runs for `main` and tags get no GKE credentials and never run kubectl; only Argo CD changes `staging` and `project`.
+
+**Why production is a rendered snapshot:** an overlay with `resources: ../../project` on `main` would let every change of the base manifests in `main` reach production without a tag. `manifests.yaml` refers to nothing else in git, so production changes only when a tag run writes a new snapshot. Before it commits, the run checks that every object is in the namespace `project` and that there is no Secret. The template [../gitops/production-template](../gitops/production-template) is never read by Argo CD.
+
+A tag older than exercise 4.9 (without `gitops/production-template`) fails the run with a clear error and changes nothing. Running the workflow by hand for a tag (**Run workflow**, choose the tag) deploys that tag again.
+
+### No endless loop
+
+1. The GitOps commits are pushed with `GITHUB_TOKEN`; GitHub starts no workflow for them.
+2. They change only `gitops/`, which is not in the `paths` of the workflow (nor are `project/argocd/**` and `project/cluster-setup/**`).
+3. A tag is pushed by a person, not by the workflow, so the tag runs cannot start each other either.
+
+The messages are `Update staging images to <sha>` and `Deploy <tag> to production (<sha>)`, **without `[skip ci]`** (unlike exercise 4.8): a release tag is usually put on the newest commit of `main`, which is such a bot commit, and `[skip ci]` in it could stop the production run of the tag.
+
+### Data safety and isolation
+
+- Production keeps everything of exercise 4.8: the same namespace, PostgreSQL, PersistentVolumes (`Retain`), Secrets, backups and public IP. Its first snapshot is byte for byte the manifests Argo CD applied in exercise 4.8 (main at `844db33`, images `main-ff7a712`), so switching the Application replaces no pod.
+- `todo-production`: `prune: false`, no finalizer; the PVC and the StatefulSet `todo-postgres` keep `Prune=false,Delete=false`.
+- Two AppProjects: staging can never deploy into `project`, production never into `staging`; neither may create cluster-scoped objects.
+- NATS is shared, but the subjects are per namespace (`todos.project`, `todos.staging`), so staging events never reach the production broadcaster and the other way round.
+- The ServiceAccount `todo-backup` is not in staging; the bucket role is given only to `ns/project/sa/todo-backup` anyway.
+
+### Memory
+
+Requests of staging, always running: PostgreSQL 64Mi, todo-backend 32Mi, frontend 32Mi, broadcaster 16Mi = **144Mi** (plus `todo-cronjob` 32Mi for a few seconds every hour). Production stays at 224Mi. The three `e2-small` nodes are nearly full, so check before creating staging, and do not create branch environments (about 240Mi each) while staging runs:
+
+```bash
+kubectl --context "$GKE_CTX" describe nodes | grep -A 8 "Allocated resources"
+kubectl --context "$GKE_CTX" top nodes
+```
+
+### One-time setup
+
+```bash
+GKE_CTX=gke_dwk-gke-518609_europe-north1-b_dwk-cluster
+```
+
+1. **Google Cloud: allow tags in the Workload Identity provider.** Since exercise 3.7 it accepts only branches (`refs/heads/`), so a tag run could not push its images. Add tags of this repository (pull request refs and other repositories stay rejected):
+
+   ```bash
+   gcloud iam workload-identity-pools providers update-oidc github-provider \
+     --location=global --workload-identity-pool=github-pool \
+     --attribute-condition="assertion.repository=='inga-divra/devops-with-kubernetes' && (assertion.ref.startsWith('refs/heads/') || assertion.ref.startsWith('refs/tags/'))"
+   ```
+
+2. **GitHub: environment `GKE_PROJECT`.** **Settings → Environments → GKE_PROJECT → Deployment branches and tags → Add deployment branch or tag rule**, **Ref type: Tag**, name pattern `*`, **Add rule**. Keep the branch rules.
+3. **The namespace `staging` and its Secret** (outside Argo CD; the password is random and never printed; there is no `broadcaster-secret` in staging):
+
+   ```bash
+   kubectl --context "$GKE_CTX" create namespace staging
+   kubectl --context "$GKE_CTX" label namespace staging environment=staging
+   kubectl --context "$GKE_CTX" create secret generic todo-postgres-secret -n staging \
+     --from-literal=POSTGRES_DB=todos --from-literal=POSTGRES_USER=todo \
+     --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+   ```
+
+4. **Switch production** from `project-main` to `todo-production`. Delete the old Application first; it has no finalizer, so nothing in `project` is deleted, and nothing manages it for the few minutes until step 6:
+
+   ```bash
+   kubectl --context "$GKE_CTX" delete application project-main -n argocd
+   ```
+
+5. **Merge** the branch `ex-4-9` into `main`. The run on `main` updates only `gitops/staging`.
+6. **AppProjects and Applications:**
+
+   ```bash
+   kubectl --context "$GKE_CTX" apply -f project/cluster-setup/argocd/appproject-default.yaml
+   kubectl --context "$GKE_CTX" apply -f project/cluster-setup/argocd/appproject-staging.yaml
+   kubectl --context "$GKE_CTX" apply -f project/argocd/production.yaml
+   kubectl --context "$GKE_CTX" get application todo-production -n argocd -w      # Synced, Healthy
+   kubectl --context "$GKE_CTX" get pods -n project                               # the same pods, the same ages
+   kubectl --context "$GKE_CTX" apply -f project/argocd/staging.yaml
+   kubectl --context "$GKE_CTX" get application todo-staging -n argocd -w         # Synced, Healthy
+   kubectl --context "$GKE_CTX" get pods,svc,pvc,cronjob -n staging
+   ```
+
+### Tests
+
+**A commit to main deploys staging only.** Change something visible in `the_project`, commit to `main`, push. Without kubectl apply or a manual sync:
+
+```bash
+kubectl --context "$GKE_CTX" get deploy -n staging -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'   # main-<SHA>
+kubectl --context "$GKE_CTX" get deploy -n project -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'   # unchanged
+kubectl --context "$GKE_CTX" port-forward -n staging svc/the-project-svc 8080:80      # then http://localhost:8080/
+```
+
+**The staging broadcaster only logs.** Add a made-up todo on `http://localhost:8080/` and mark it done, then:
+
+```bash
+kubectl --context "$GKE_CTX" logs -n staging deployment/broadcaster | grep -E 'SUBSCRIBED|NOTIFICATION'
+```
+
+`NATS_SUBSCRIBED` shows `"mode":"log"`, every event is a `NOTIFICATION_LOGGED` line with the message, and there is no `NOTIFICATION_SENT`.
+
+**No backup in staging:** `kubectl --context "$GKE_CTX" get cronjob -n staging` lists only `todo-cronjob`; `project` still has `todo-backup`.
+
+**A Git tag deploys production.** Check the newest backup and count the todos first, then create a tag on `main` (a test tag such as `4.9-rc1`, or the release `4.9`). The run commits `Deploy <tag> to production`, which changes only `gitops/production/manifests.yaml`, and Argo CD deploys it:
+
+```bash
+git ls-remote origin refs/heads/main 'refs/tags/*'
+kubectl --context "$GKE_CTX" get deploy -n project -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'   # <tag>-<SHA>
+kubectl --context "$GKE_CTX" get pv,pvc,cronjob -n project                       # unchanged
+kubectl --context "$GKE_CTX" exec -n project todo-postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM todos;"'
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://$(kubectl --context "$GKE_CTX" get svc the-project-svc -n project -o jsonpath='{.status.loadBalancer.ingress[0].ip}')/break"   # 404
+```
+
+### Rollback
+
+- **Production to an earlier release:** run the workflow by hand for the earlier tag (**Actions → Deploy the project to GKE → Run workflow**, choose the tag), or revert the `Deploy … to production` commit.
+- **Remove staging:** `kubectl --context "$GKE_CTX" delete application todo-staging -n argocd`, then `kubectl --context "$GKE_CTX" delete namespace staging` (its disks are deleted with it; test data only).
+- The production PersistentVolumes stay `Retain`, and the backups are in Cloud Storage.
