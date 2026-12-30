@@ -2,9 +2,8 @@
 # by Argo CD (project/argocd/production.yaml). Do not edit: this file is
 # written only by .github/workflows/project.yaml for a Git tag, rendered
 # from gitops/production-template of the tagged commit.
-# Git tag: none yet. The initial snapshot (exercise 4.9) is the state that
-# exercise 4.8 deployed: main at 844db33, images main-ff7a712. The first
-# Git tag replaces it.
+# Git tag: 4.9
+# Commit: df0c9773ac6251df67dccfd829e56a8beb95556d
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -113,7 +112,7 @@ spec:
               key: BROADCASTER_URL
               name: broadcaster-secret
               optional: true
-        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/broadcaster:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/broadcaster:4.9-df0c9773ac6251df67dccfd829e56a8beb95556d
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -165,7 +164,7 @@ spec:
         envFrom:
         - configMapRef:
             name: the-project-config
-        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/the-project:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/the-project:4.9-df0c9773ac6251df67dccfd829e56a8beb95556d
         livenessProbe:
           failureThreshold: 2
           httpGet:
@@ -244,7 +243,7 @@ spec:
               fieldPath: metadata.namespace
         - name: NATS_SUBJECT
           value: todos.$(POD_NAMESPACE)
-        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-backend:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+        image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-backend:4.9-df0c9773ac6251df67dccfd829e56a8beb95556d
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -473,7 +472,7 @@ spec:
               value: https://en.wikipedia.org/wiki/Special:Random
             - name: TODO_BACKEND_URL
               value: http://todo-backend-svc:2347/todos
-            image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-cronjob:main-ff7a712e9de0d4f7421586478f9ab06ff9b0dde2
+            image: europe-north1-docker.pkg.dev/dwk-gke-518609/dwk-project/todo-cronjob:4.9-df0c9773ac6251df67dccfd829e56a8beb95556d
             name: todo-cronjob
             resources:
               limits:
