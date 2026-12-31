@@ -1,0 +1,21 @@
+# Exercise 5.3: Log output, Ping-pong and the greeter in the Istio ambient
+# mesh of the k3d cluster istio-lab (namespace exercises). Applied by hand,
+# not by Argo CD: Argo CD of exercise 4.7 only watches log_output/manifests.
+#
+#   kubectl kustomize log_output/manifests-istio      # show the result, changes nothing
+#   kubectl --context k3d-istio-lab apply -k log_output/manifests-istio
+#
+# The Secret postgres-secret is not here, see README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- namespace.yaml
+- serviceaccounts.yaml
+- waypoint.yaml
+- configmap.yaml
+- postgres.yaml
+- ping-pong.yaml
+- log-output.yaml
+- greeter.yaml
+- greeter-route.yaml
+- gateway.yaml

@@ -1,0 +1,46 @@
+# Entry point from outside (Istio ingress gateway with the Gateway API).
+# Istio creates a Deployment and a Service log-gateway-istio for it. The
+# annotation makes the Service ClusterIP; it is opened with kubectl
+# port-forward (see README.md).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: log-gateway
+  namespace: exercises
+  annotations:
+    networking.istio.io/service-type: ClusterIP
+spec:
+  gatewayClassName: istio
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+# / goes to Log output, /pingpong to Ping-pong (Ping-pong itself answers
+# on /pingpong, so no rewrite is needed).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: log-output
+  namespace: exercises
+spec:
+  parentRefs:
+    - name: log-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /pingpong
+      backendRefs:
+        - name: ping-pong-svc
+          port: 2346
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: log-output-svc
+          port: 2345

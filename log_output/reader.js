@@ -8,6 +8,9 @@ const PINGPONG_URL = process.env.PINGPONG_URL || 'http://ping-pong-svc:2346/ping
 const INFO_FILE_PATH = process.env.INFO_FILE_PATH || '/usr/src/app/config/information.txt'
 // MESSAGE comes from the ConfigMap as an environment variable.
 const MESSAGE = process.env.MESSAGE || ''
+// Exercise 5.3: address of the greeter service. Without GREETER_URL the reader
+// does not ask for a greeting and its output is the same as before.
+const GREETER_URL = process.env.GREETER_URL || ''
 
 // The file is read on every request, so a changed ConfigMap is shown without a restart.
 const readInformation = () => {
@@ -29,6 +32,20 @@ const fetchPingPongs = async () => {
     return (await response.text()).trim()
   } catch (err) {
     console.error(`Could not get pongs from ${PINGPONG_URL}: ${err.message}`)
+    return 'unavailable'
+  }
+}
+
+// Exercise 5.3: asks the greeter service for a greeting over HTTP.
+const fetchGreeting = async () => {
+  try {
+    const response = await fetch(GREETER_URL, { signal: AbortSignal.timeout(3000) })
+    if (!response.ok) {
+      throw new Error(`status ${response.status}`)
+    }
+    return (await response.text()).trim()
+  } catch (err) {
+    console.error(`Could not get a greeting from ${GREETER_URL}: ${err.message}`)
     return 'unavailable'
   }
 }
@@ -69,12 +86,14 @@ const server = http.createServer((req, res) => {
       }
 
       const pingPongs = await fetchPingPongs()
+      const greeting = GREETER_URL ? `greetings: ${await fetchGreeting()}\n` : ''
       res.statusCode = 200
       res.end(
         `file content: ${readInformation()}\n` +
           `env variable: MESSAGE=${MESSAGE}\n` +
           `${content.trim()}\n` +
           `Ping / Pongs: ${pingPongs}\n` +
+          greeting +
           // Exercise 4.7, test B: a code change deployed by GitOps
           'Deployed by Argo CD (exercise 4.7)\n'
       )

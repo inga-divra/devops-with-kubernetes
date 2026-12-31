@@ -347,3 +347,9 @@ kubectl --context "$K3D" get deploy log-output -n exercises -w      # back to 1/
 - **Stop GitOps:** `kubectl --context "$K3D" delete application log-output -n argocd`. The Application has no finalizer, so Log output keeps running as it is; from then on use `kubectl apply -k log_output/manifests` again.
 - **Remove Argo CD:** `kubectl --context "$K3D" delete -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml` and `kubectl --context "$K3D" delete namespace argocd`.
 - **Stop the image builds:** in GitHub **Actions → Log output GitOps → Disable workflow**.
+
+## Service mesh and the greeter (exercise 5.3)
+
+From exercise 5.3 the reader can also show a greeting from the [greeter](../greeter) service. Set the environment variable `GREETER_URL` (for example `http://greeter-svc:80/`), and the reader adds the line `greetings: Hello from version 1` after the pongs. If the greeter does not answer, the line is `greetings: unavailable`. Without `GREETER_URL` there is no new line, so the output of the earlier exercises does not change. The image with this change is `ingadivra/log-output-reader:5.3`.
+
+Log output, Ping-pong and two versions of the greeter run in the Istio ambient mesh of the k3d cluster `istio-lab`, with a 75/25 traffic split between the greeter versions. See [manifests-istio/README.md](manifests-istio/README.md).

@@ -1,0 +1,17 @@
+# The waypoint proxy of the namespace exercises. This is the same Gateway
+# that "istioctl waypoint apply -n exercises" creates. Istio starts a
+# Deployment and a Service waypoint for it.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: waypoint
+  namespace: exercises
+spec:
+  gatewayClassName: istio-waypoint
+  listeners:
+    - name: mesh
+      port: 15008
+      protocol: HBONE
+      allowedRoutes:
+        namespaces:
+          from: Same

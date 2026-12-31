@@ -1,0 +1,113 @@
+# The greeter in two versions: the same image, only VERSION is different.
+# The label version (v1, v2) is used by the Services greeter-svc-1 and
+# greeter-svc-2 and by Kiali (versioned app graph).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: greeter-v1
+  namespace: exercises
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: greeter
+      version: v1
+  template:
+    metadata:
+      labels:
+        app: greeter
+        version: v1
+    spec:
+      serviceAccountName: greeter
+      containers:
+        - name: greeter
+          image: ingadivra/greeter:5.3
+          env:
+            - name: PORT
+              value: "3000"
+            - name: VERSION
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            periodSeconds: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: greeter-v2
+  namespace: exercises
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: greeter
+      version: v2
+  template:
+    metadata:
+      labels:
+        app: greeter
+        version: v2
+    spec:
+      serviceAccountName: greeter
+      containers:
+        - name: greeter
+          image: ingadivra/greeter:5.3
+          env:
+            - name: PORT
+              value: "3000"
+            - name: VERSION
+              value: "2"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            periodSeconds: 5
+---
+# greeter-svc: the address that Log output uses (GREETER_URL). It selects
+# both versions; the HTTPRoute in greeter-route.yaml decides where each
+# request goes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: greeter-svc
+  namespace: exercises
+spec:
+  selector:
+    app: greeter
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: greeter-svc-1
+  namespace: exercises
+spec:
+  selector:
+    app: greeter
+    version: v1
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: greeter-svc-2
+  namespace: exercises
+spec:
+  selector:
+    app: greeter
+    version: v2
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 3000

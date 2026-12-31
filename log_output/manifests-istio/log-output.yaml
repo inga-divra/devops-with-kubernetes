@@ -1,0 +1,78 @@
+# Log output with the greeter (exercise 5.3). The same two containers as in
+# exercise 4.1; the reader image 5.3 also asks GREETER_URL for a greeting.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-output
+  namespace: exercises
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: log-output
+  template:
+    metadata:
+      labels:
+        app: log-output
+    spec:
+      serviceAccountName: log-output
+      volumes:
+        - name: shared-log
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: log-output-config
+            items:
+              - key: information.txt
+                path: information.txt
+      containers:
+        - name: log-output-writer
+          # The writer did not change; this is the image of exercise 4.7
+          image: ingadivra/log-output-writer:fcda4b689878b11883f4b855f97540a664ec4d83
+          volumeMounts:
+            - name: shared-log
+              mountPath: /usr/src/app/files
+        - name: log-output-reader
+          image: ingadivra/log-output-reader:5.3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          env:
+            - name: PORT
+              value: "3000"
+            - name: PINGPONG_URL
+              value: http://ping-pong-svc:2346/pings
+            # greeter-svc has the HTTPRoute that splits the traffic 75/25
+            - name: GREETER_URL
+              value: http://greeter-svc:80/
+            - name: MESSAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: log-output-config
+                  key: MESSAGE
+          volumeMounts:
+            - name: shared-log
+              mountPath: /usr/src/app/files
+            - name: config
+              mountPath: /usr/src/app/config
+              readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: log-output-svc
+  namespace: exercises
+spec:
+  type: ClusterIP
+  selector:
+    app: log-output
+  ports:
+    - name: http
+      protocol: TCP
+      port: 2345
+      targetPort: 3000

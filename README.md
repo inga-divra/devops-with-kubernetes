@@ -64,6 +64,7 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 ### Chapter 6
 
 - [5.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/5.2/service_mesh) — Getting started with Istio service mesh
+- [5.3.](https://github.com/inga-divra/devops-with-kubernetes/tree/5.3/log_output/manifests-istio) — Log app, the Service Mesh Edition
 
 ## Namespaces
 

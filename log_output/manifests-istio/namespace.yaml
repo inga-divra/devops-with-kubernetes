@@ -1,0 +1,12 @@
+# Exercise 5.3: the namespace exercises in the k3d cluster istio-lab.
+# - istio.io/dataplane-mode=ambient: every pod is in the ambient mesh
+#   (ztunnel, mTLS between the pods).
+# - istio.io/use-waypoint=waypoint: L7 traffic to the services goes through
+#   the waypoint proxy (waypoint.yaml). The HTTPRoute of the greeter needs it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: exercises
+  labels:
+    istio.io/dataplane-mode: ambient
+    istio.io/use-waypoint: waypoint

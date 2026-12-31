@@ -1,0 +1,70 @@
+# Ping-pong as a normal Deployment (the cluster istio-lab has no Argo
+# Rollouts). The pod is the same as in exercise 4.1.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ping-pong
+  namespace: exercises
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ping-pong
+  template:
+    metadata:
+      labels:
+        app: ping-pong
+    spec:
+      serviceAccountName: ping-pong
+      containers:
+        - name: ping-pong
+          image: ingadivra/ping-pong:4.1
+          # Ready only when PostgreSQL answers (GET /ready runs SELECT 1)
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          env:
+            - name: PORT
+              value: "3000"
+            # Headless Service of the PostgreSQL StatefulSet
+            - name: PGHOST
+              value: postgres-svc
+            - name: PGPORT
+              value: "5432"
+            # Database name, user and password come from the Secret
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_DB
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+---
+# The port name http tells Istio that the traffic is HTTP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ping-pong-svc
+  namespace: exercises
+spec:
+  type: ClusterIP
+  selector:
+    app: ping-pong
+  ports:
+    - name: http
+      protocol: TCP
+      port: 2346
+      targetPort: 3000
