@@ -61,6 +61,10 @@ University of Helsinki DevOps with Kubernetes 2026 course exercises.
 - [4.9.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.9) — The project, step 25
 - [4.10.](https://github.com/inga-divra/devops-with-kubernetes/tree/4.10) — The project, the grande finale
 
+### Chapter 6
+
+- [5.2.](https://github.com/inga-divra/devops-with-kubernetes/tree/5.2/service_mesh) — Getting started with Istio service mesh
+
 ## Namespaces
 
 | Namespace | Applications |

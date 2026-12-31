@@ -49,8 +49,11 @@ on:
       - '**'
     # Exercise 4.9: every Git tag deploys to production. GitHub does not
     # check the paths below for tags, only for branches.
+    # Chapter 6: the tags 5.x are releases of other exercises (for example
+    # 5.2, Istio in k3d), not of the project, so they deploy nothing.
     tags:
       - '*'
+      - '!5.*'
     paths:
       - 'the_project/**'
       - 'todo_backend/**'

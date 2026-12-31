@@ -1,0 +1,23 @@
+# L4 authorization policy (enforced by ztunnel).
+# Only the Bookinfo gateway and the waypoint may open connections to
+# productpage. All other workloads in the mesh are blocked.
+#
+# The first version allowed only the gateway. After the waypoint was
+# installed, its service account was added, because with a waypoint the
+# requests reach productpage from the waypoint.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: productpage-viewer
+  namespace: default
+spec:
+  selector:
+    matchLabels:
+      app: productpage
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/default/sa/bookinfo-gateway-istio
+              - cluster.local/ns/default/sa/waypoint
