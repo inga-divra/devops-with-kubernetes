@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wikipedia
+  namespace: wikipedia
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: wikipedia
+  template:
+    metadata:
+      labels:
+        app: wikipedia
+    spec:
+      automountServiceAccountToken: false
+      volumes:
+        # Shared web directory of all three containers. emptyDir without
+        # "medium: Memory" is stored on the node's disk and lives as long as the pod.
+        - name: www
+          emptyDir:
+            sizeLimit: 200Mi
+        - name: nginx-config
+          configMap:
+            name: wikipedia-nginx
+      initContainers:
+        # 1. Init container: runs once before the other containers and saves
+        #    the Kubernetes article as index.html.
+        - name: download-kubernetes-page
+          image: curlimages/curl:8.24.0
+          env:
+            - name: USER_AGENT
+              value: "dwk-exercise-5.4/1.0 (University of Helsinki DevOps with Kubernetes course)"
+          command: ["curl"]
+          args:
+            - "--fail"
+            - "--silent"
+            - "--show-error"
+            - "--location"
+            - "--max-time"
+            - "60"
+            - "--user-agent"
+            - "$(USER_AGENT)"
+            - "--output"
+            - "/usr/share/nginx/html/index.html"
+            - "https://en.wikipedia.org/wiki/Kubernetes"
+          volumeMounts:
+            - name: www
+              mountPath: /usr/share/nginx/html
+        # 2. Sidecar container: "restartPolicy: Always" makes this a Kubernetes
+        #    sidecar. It starts after the init container, keeps running next to
+        #    nginx and is restarted if it stops. It waits a random 5-15 minutes,
+        #    then saves one random article into random/. It never writes index.html.
+        - name: random-wikipedia-page
+          image: curlimages/curl:8.24.0
+          restartPolicy: Always
+          env:
+            - name: USER_AGENT
+              value: "dwk-exercise-5.4/1.0 (University of Helsinki DevOps with Kubernetes course)"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              dir=/usr/share/nginx/html/random
+              mkdir -p "$dir"
+              while true; do
+                # random number 0-65535, so the wait is 300-900 seconds (5-15 minutes)
+                r=$(od -An -N2 -tu2 /dev/urandom | tr -d ' ')
+                wait=$((300 + r % 601))
+                echo "waiting ${wait} seconds"
+                sleep "$wait"
+                tmp="$dir/.download.tmp"
+                if url=$(curl --fail --silent --show-error --location --max-time 60 \
+                    --user-agent "$USER_AGENT" --output "$tmp" \
+                    --write-out '%{url_effective}' \
+                    https://en.wikipedia.org/wiki/Special:Random); then
+                  title=$(printf '%s' "${url##*/}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-100)
+                  file="$(date -u +%Y%m%d-%H%M%S)-${title}.html"
+                  # save under a temporary name first, so nginx never serves half a page
+                  mv "$tmp" "$dir/$file"
+                  echo "saved random/$file from $url"
+                else
+                  rm -f "$tmp"
+                  echo "download failed, trying again after the next wait"
+                fi
+              done
+          volumeMounts:
+            - name: www
+              mountPath: /usr/share/nginx/html
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+      containers:
+        # 3. Main container: plain nginx, serves the shared directory.
+        - name: nginx
+          image: nginx:1.30-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          volumeMounts:
+            - name: www
+              mountPath: /usr/share/nginx/html
+              readOnly: true
+            - name: nginx-config
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi

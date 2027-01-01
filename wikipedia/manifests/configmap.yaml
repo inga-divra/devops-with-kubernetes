@@ -1,0 +1,21 @@
+# nginx configuration: "/" serves index.html (the Kubernetes article),
+# "/random/" lists the random articles that the sidecar saves.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wikipedia-nginx
+  namespace: wikipedia
+data:
+  default.conf: |
+    server {
+        listen 80;
+        root /usr/share/nginx/html;
+
+        location / {
+            index index.html;
+        }
+
+        location /random/ {
+            autoindex on;
+        }
+    }

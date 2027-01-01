@@ -1,0 +1,5 @@
+# Exercise 5.4: own namespace, not in the Istio mesh (no istio.io labels).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wikipedia

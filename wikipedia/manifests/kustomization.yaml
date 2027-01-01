@@ -1,0 +1,9 @@
+# Exercise 5.4, applied by hand to the local cluster:
+#   kubectl --context k3d-k3s-default apply -k wikipedia/manifests
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
